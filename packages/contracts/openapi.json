@@ -6255,7 +6255,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AgentEditRequest"
+                "$ref": "#/components/schemas/StreamEditRequest"
               }
             }
           }
@@ -8289,6 +8289,74 @@
         ],
         "title": "AddTrack"
       },
+      "AfterEditLocalization": {
+        "properties": {
+          "base_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Base Version",
+            "default": 1
+          },
+          "target_language": {
+            "type": "string",
+            "pattern": "^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$",
+            "title": "Target Language",
+            "default": "en"
+          },
+          "source_track_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Track Id"
+          },
+          "glossary": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Glossary"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "translate",
+              "dub",
+              "translate_and_dub"
+            ],
+            "title": "Action"
+          },
+          "allow_duration_rewrite": {
+            "type": "boolean",
+            "title": "Allow Duration Rewrite",
+            "default": false
+          },
+          "original_audio_volume": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Original Audio Volume",
+            "default": 0
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Message",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "AfterEditLocalization"
+      },
       "AgentDispatchResponse": {
         "properties": {
           "action": {
@@ -8313,6 +8381,27 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/JobResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "edit_instruction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Instruction"
+          },
+          "after_edit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AfterEditLocalization"
               },
               {
                 "type": "null"
@@ -10911,6 +11000,55 @@
           "right_segment_id"
         ],
         "title": "SplitSegment"
+      },
+      "StreamEditRequest": {
+        "properties": {
+          "base_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Base Version"
+          },
+          "instruction": {
+            "type": "string",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Instruction"
+          },
+          "query_image_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query Image Base64"
+          },
+          "top_k": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Top K",
+            "default": 12
+          },
+          "after_edit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AfterEditLocalization"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "base_version",
+          "instruction"
+        ],
+        "title": "StreamEditRequest"
       },
       "SubtitleTrackInfo": {
         "properties": {

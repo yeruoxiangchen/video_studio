@@ -13,6 +13,7 @@ from camcat.domain.commands import (
     RemoveTrack,
     SetLocalizationMetadata,
     SetVideoAudioVolume,
+    UpdateAudioSegment,
     UpdateTextSegment,
 )
 from camcat.domain.localization import (
@@ -31,6 +32,7 @@ from camcat.domain.project import (
     TextTrack,
     VideoTrack,
 )
+from camcat.editing.cutaway import DIALOGUE_CAPTIONS
 
 TEXT_TRACK = "localization-subtitles"
 AUDIO_TRACK = "localization-dialogue"
@@ -44,6 +46,43 @@ class SpeechArtifact(BaseModel):
     duration_us: int = Field(gt=0)
     retention_class: Literal["transient_4h", "generated"]
     sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+def _source_levels(project: EditingProjectV2) -> dict[str, float]:
+    clips = [s for t in project.timeline.tracks if isinstance(t, VideoTrack) for s in t.segments]
+    media = {s.source_id for s in clips}
+    return {
+        **{s.segment_id: s.audio_volume for s in clips},
+        **{
+            s.segment_id: s.volume
+            for t in project.timeline.tracks
+            if isinstance(t, AudioTrack) and t.track_id != AUDIO_TRACK
+            for s in t.segments
+            if s.source_id in media
+        },
+    }
+
+
+def _source_mix(
+    project: EditingProjectV2, levels: dict[str, float], scale: float
+) -> list[DomainEditCommand]:
+    commands: list[DomainEditCommand] = []
+    for track in project.timeline.tracks:
+        if isinstance(track, VideoTrack):
+            commands.extend(
+                SetVideoAudioVolume(
+                    segment_id=s.segment_id, audio_volume=scale * levels[s.segment_id]
+                )
+                for s in track.segments
+                if s.segment_id in levels
+            )
+        if isinstance(track, AudioTrack) and track.track_id != AUDIO_TRACK:
+            commands.extend(
+                UpdateAudioSegment(segment_id=s.segment_id, volume=scale * levels[s.segment_id])
+                for s in track.segments
+                if s.segment_id in levels
+            )
+    return commands
 
 
 def translation_commands(
@@ -65,10 +104,7 @@ def translation_commands(
     had_dubbing = any(t.track_id == AUDIO_TRACK for t in project.timeline.tracks)
     saved_volumes = previous.get("original_audio_volumes", {}) if had_dubbing else {}
     original_volumes = {
-        segment.segment_id: float(saved_volumes.get(segment.segment_id, segment.audio_volume))
-        for track in project.timeline.tracks
-        if isinstance(track, VideoTrack)
-        for segment in track.segments
+        key: float(saved_volumes.get(key, value)) for key, value in _source_levels(project).items()
     }
     commands: list[DomainEditCommand] = [
         RemoveTrack(track_id=t.track_id)
@@ -85,7 +121,7 @@ def translation_commands(
                 start_us=cue.start_us,
                 duration_us=cue.duration_us,
                 text=cue.text,
-                style=TextStyle(y=0.90),
+                style=TextStyle(y=0.78 if source_track_id == DIALOGUE_CAPTIONS else 0.90),
             )
         )
         lineage[segment_id] = cue.source_text
@@ -101,15 +137,13 @@ def translation_commands(
     for segment in original.segments:
         commands.append(UpdateTextSegment(segment_id=segment.segment_id, y=0.78))
     if had_dubbing:
-        commands.extend(
-            SetVideoAudioVolume(segment_id=segment_id, audio_volume=volume)
-            for segment_id, volume in original_volumes.items()
-        )
+        commands.extend(_source_mix(project, original_volumes, 1))
     commands.append(
         SetLocalizationMetadata(
             metadata=LocalizationMetadata(
                 language=language,
                 source_track_id=source_track_id,
+                subtitle_mode="translated" if source_track_id == DIALOGUE_CAPTIONS else "bilingual",
                 target_track_id=TEXT_TRACK,
                 source_version=source_version,
                 source_text_by_id=lineage,
@@ -147,16 +181,10 @@ def dubbing_commands(
     if {s.segment_id for s in active_track.segments} != set(by_id):
         raise ValueError("配音对应的字幕轨已改变，请重新提交任务")
     had_dubbing = any(track.track_id == AUDIO_TRACK for track in project.timeline.tracks)
-    original_volumes = (
-        metadata.original_audio_volumes
-        if had_dubbing
-        else {
-            segment.segment_id: segment.audio_volume
-            for track in project.timeline.tracks
-            if isinstance(track, VideoTrack)
-            for segment in track.segments
-        }
-    )
+    saved_volumes = metadata.original_audio_volumes if had_dubbing else {}
+    original_volumes = {
+        key: saved_volumes.get(key, value) for key, value in _source_levels(project).items()
+    }
     commands: list[DomainEditCommand] = [
         RemoveTrack(track_id=AUDIO_TRACK)
         for track in project.timeline.tracks
@@ -200,15 +228,7 @@ def dubbing_commands(
             )
         )
         commands.append(UpdateTextSegment(segment_id=cue.cue_id, text=cue.text))
-    for track in project.timeline.tracks:
-        if isinstance(track, VideoTrack):
-            commands.extend(
-                SetVideoAudioVolume(
-                    segment_id=s.segment_id,
-                    audio_volume=original_audio_volume * original_volumes.get(s.segment_id, 1),
-                )
-                for s in track.segments
-            )
+    commands.extend(_source_mix(project, original_volumes, original_audio_volume))
     commands.append(
         SetLocalizationMetadata(
             metadata=metadata.model_copy(

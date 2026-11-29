@@ -20,6 +20,7 @@ class RequirementIntent(BaseModel):
     pacing: str = Field(default="", max_length=128)
     operation_scope: Literal["structural", "refine", "unknown"] = "unknown"
     planning_mode: Literal["commands", "source_sequence"] = "commands"
+    opening_cutaway_subject: str | None = Field(default=None, min_length=1, max_length=200)
     caption_language: str | None = Field(
         default=None, pattern=r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$"
     )

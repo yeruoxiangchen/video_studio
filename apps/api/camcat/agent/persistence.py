@@ -19,6 +19,7 @@ class StatePersistenceService:
         base_version: int,
         commands: list[DomainEditCommand],
         reason: str,
+        plan_version: int | None = None,
     ) -> tuple[int, dict[str, Any]]:
         with SessionLocal() as db:
             state, _ = StateRepository(db).apply_commands(
@@ -28,5 +29,6 @@ class StatePersistenceService:
                 commands=commands,
                 actor="camcat-agent",
                 reason=reason,
+                plan_version=plan_version,
             )
             return state.version, state.document

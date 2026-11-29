@@ -15,11 +15,24 @@ export type AddTrack = {
   "after_track_id"?: string | null;
 };
 
+export type AfterEditLocalization = {
+  "base_version"?: number;
+  "target_language"?: string;
+  "source_track_id"?: string | null;
+  "glossary"?: Record<string, unknown>;
+  "action": "translate" | "dub" | "translate_and_dub";
+  "allow_duration_rewrite"?: boolean;
+  "original_audio_volume"?: number;
+  "message"?: string;
+};
+
 export type AgentDispatchResponse = {
   "action": "edit" | "translate" | "dub" | "translate_and_dub" | "clarify";
   "message": string;
   "session": EditingSessionResponse;
   "job"?: JobResponse | null;
+  "edit_instruction"?: string | null;
+  "after_edit"?: AfterEditLocalization | null;
 };
 
 export type AgentEditRequest = {
@@ -482,6 +495,14 @@ export type SplitSegment = {
   "segment_id": string;
   "at_source_us": number;
   "right_segment_id": string;
+};
+
+export type StreamEditRequest = {
+  "base_version": number;
+  "instruction": string;
+  "query_image_base64"?: string | null;
+  "top_k"?: number;
+  "after_edit"?: AfterEditLocalization | null;
 };
 
 export type SubtitleTrackInfo = {

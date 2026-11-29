@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {combineEvidence, workflowPresentation} from "./src/workflowPresentation";
 import {
   Activity,
@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  CircleAlert,
   CircleDot,
   Clock3,
   Download,
@@ -21,6 +22,7 @@ import {
   Mic,
   MoreHorizontal,
   PanelRight,
+  Pause,
   Play,
   Plus,
   Scissors,
@@ -55,8 +57,11 @@ import {
 } from "./src/camcatApi";
 import type { AudioTrack, TextTrack, VideoTrack } from "./src/generated/api";
 import LocalizationPanel from "./src/LocalizationPanel";
+import {previewMedia, selectPrimaryVideoSegments, selectSourceMedia, sessionSourceUrl} from "./src/previewMedia";
+import type {OriginalClip} from "./src/originalAudioReview";
 
 type EvidenceKind = "video" | "doc" | "image";
+type EvidenceSelection = {id: string; version?: number; click: number};
 
 type EvidenceItem = {
   id: string;
@@ -91,18 +96,10 @@ function selectVideoTracks(session?: EditingSessionResponse): VideoTrack[] {
   return selectTracks(session).filter((track): track is VideoTrack => track.type === "video");
 }
 
-function selectPrimaryVideoSegments(session?: EditingSessionResponse) {
-  return selectVideoTracks(session)[0]?.segments ?? [];
-}
-
 function selectTextSegments(session?: EditingSessionResponse) {
   return selectTracks(session)
     .filter((track): track is TextTrack => track.type === "text")
     .flatMap((track) => track.segments ?? []);
-}
-
-function selectSourceMedia(session?: EditingSessionResponse): SourceUploadResponse["media"] {
-  return (session?.state.metadata?.source_media ?? []) as SourceUploadResponse["media"];
 }
 
 function canvasRatio(session?: EditingSessionResponse) {
@@ -152,7 +149,7 @@ type WorkspaceController = {
   evidence: EvidenceItem[];
   traceRows: WorkspaceTraceRow[];
   canRender: boolean;
-  selectedEvidenceId?: string;
+  evidenceSelection?: EvidenceSelection;
   handleSelectEvidence: (item: EvidenceItem) => void;
   handleUpload: (files: File[]) => Promise<void>;
   handleSearch: () => Promise<void>;
@@ -218,7 +215,7 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
   const [analysisMode, setAnalysisMode] = useState<"keyframes" | "per-second">("keyframes");
   const initialSourceMedia = selectSourceMedia(initialSession);
   const initialSourceSegments = (initialSession?.state.metadata?.source_segments ?? []) as Array<Record<string, unknown>>;
-  const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | undefined>(initialSourceMedia[0]?.media_id);
+  const [pickedEvidence, setPickedEvidence] = useState<EvidenceSelection>();
   const [uploadedVideo, setUploadedVideo] = useState<UploadedVideoResponse | undefined>(() => {
     const first = initialSourceMedia[0];
     if (!first) return undefined;
@@ -243,25 +240,30 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
   const [queryImageName, setQueryImageName] = useState<string>();
 
   const runView = useMemo(() => (agentRun ? mapAgenticRunToWorkspace(agentRun) : undefined), [agentRun]);
+  const evidenceSelection = pickedEvidence?.version === editingSession?.state_version ? pickedEvidence : undefined;
   const evidence = useMemo<EvidenceItem[]>(() => {
-    const sourceMedia = sourceUpload?.media ?? selectSourceMedia(editingSession);
+    const savedMedia = selectSourceMedia(editingSession);
+    const sourceMedia = savedMedia.length ? savedMedia : sourceUpload?.media ?? [];
     const uploadedEvidence: EvidenceItem[] = sourceMedia.length
       ? sourceMedia.map((media, index) => ({
           id: media.media_id,
           title: media.filename,
           meta: `用户原片 ${index + 1}/${sourceMedia.length} · 临时保留 4 小时`,
           kind: "video" as const,
-          active: selectedEvidenceId
-            ? selectedEvidenceId === media.media_id
-            : !runView?.evidence.length && index === 0,
           sourceVideoUrl: media.playback_url,
         }))
       : [];
 
-    return combineEvidence(
-      uploadedEvidence, (runView?.evidence ?? []) as EvidenceItem[], selectedEvidenceId,
-    );
-  }, [editingSession?.state.metadata, runView, selectedEvidenceId, sourceUpload]);
+    const savedLibrary: EvidenceItem[] = [];
+    for (const ref of editingSession?.state.sources ?? []) {
+      if (ref.origin === "licensed_library" && typeof ref.metadata?.playback_url === "string") {
+        savedLibrary.push({id: ref.source_id, title: String(ref.metadata.filename ?? "资料画面"),
+          meta: "素材库 · 已用于当前剪辑", kind: "video", sourceVideoUrl: ref.metadata.playback_url});
+      }
+    }
+    return combineEvidence(uploadedEvidence, [...(runView?.evidence ?? []) as EvidenceItem[], ...savedLibrary],
+      evidenceSelection?.id ?? selectPrimaryVideoSegments(editingSession)[0]?.source_id);
+  }, [editingSession, runView, evidenceSelection, sourceUpload]);
 
   const traceRows = useMemo<WorkspaceTraceRow[]>(() => {
     const rows = runView?.trace.length ? runView.trace : [];
@@ -322,7 +324,7 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
         playback_url: first.playback_url,
       };
       setUploadedVideo(completed);
-      setSelectedEvidenceId(first.media_id);
+      setPickedEvidence(undefined);
       setProgress(1);
       setProgressLabel(`已分析 ${completed.segment_count} 个原片镜头；未写入素材库或向量库`);
       setStatus("ready");
@@ -330,6 +332,25 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
       setError(errorMessage(caught));
       setStatus("error");
     }
+  }
+
+  async function followLocalization(sessionId: string, firstJob: JobResponse) {
+    let job = firstJob;
+    while (true) {
+      setActiveJob(job);
+      const completed = await waitForJob(api.getJob, job.job_id, {onProgress: current => {
+        setActiveJob(current); setProgress(current.progress);
+        setProgressLabel(`${current.kind === "translate_subtitles" ? "正在翻译字幕" : "正在生成配音"} · ${Math.round(current.progress * 100)}%`);
+      }});
+      const next = completed.result?.next_job_id;
+      if (typeof next !== "string") break;
+      job = await api.getJob(next);
+    }
+    const updated = await api.getEditingSession(sessionId);
+    setEditingSession(updated);
+    setAuditEvents((await api.getEditingSessionAudit(updated.editing_session_id)).items);
+    setProgressLabel("译制草稿已写入时间线。打开“译制”可试听、校订并确认交付审校。");
+    setStatus("ready");
   }
 
   async function handleSearch() {
@@ -351,6 +372,8 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
       setLiveTraceRows([]);
       setProgressLabel("正在理解发布目标与叙事意图");
       let session = editingSession;
+      let editInstruction = trimmedQuery;
+      let afterEdit: Awaited<ReturnType<typeof api.dispatchAgentAction>>["after_edit"];
       if (!session && sourceUpload) {
         session = await api.createEditingSession(undefined, trimmedQuery, sourceUpload.job_id, project?.project_id);
         setEditingSession(session);
@@ -366,27 +389,16 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
         if (dispatched.job) {
           setAgentRun(undefined);
           setProgressLabel(dispatched.message);
-          let job = dispatched.job;
-          while (true) {
-            setActiveJob(job);
-            const completed = await waitForJob(api.getJob, job.job_id, {onProgress: current => {
-              setActiveJob(current); setProgress(current.progress);
-              setProgressLabel(`${current.kind === "translate_subtitles" ? "正在翻译字幕" : "正在生成配音"} · ${Math.round(current.progress * 100)}%`);
-            }});
-            const next = completed.result?.next_job_id;
-            if (typeof next !== "string") break;
-            job = await api.getJob(next);
-          }
-          const updated = await api.getEditingSession(session.editing_session_id);
-          setEditingSession(updated);
-          setAuditEvents((await api.getEditingSessionAudit(updated.editing_session_id)).items);
-          setProgressLabel("译制草稿已写入时间线。打开“译制”可试听、校订并确认交付审校。");
-          setStatus("ready");
+          await followLocalization(session.editing_session_id, dispatched.job);
           return;
         }
+        editInstruction = dispatched.edit_instruction || trimmedQuery;
+        afterEdit = dispatched.after_edit;
+        if (afterEdit) setProgressLabel(dispatched.message);
       }
       const result = await runSearchAndPlan(api, {
-        query: trimmedQuery,
+        query: editInstruction,
+        afterEdit,
         sourceJobId: sourceUpload?.job_id,
         projectId: project?.project_id,
         currentSession: session,
@@ -401,7 +413,7 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
               {
                 time: "now",
                 name: event.node!,
-                status: event.status === "completed" ? "done" : "running",
+                status: event.status === "failed" ? "failed" : event.status === "completed" ? "done" : "running",
                 elapsed: event.duration_ms ? `${Math.round(event.duration_ms)}ms` : undefined,
               },
             ]);
@@ -410,6 +422,10 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
       });
       setAgentRun(result.agentRun);
       setEditingSession(result.editingSession);
+      if (result.localizationJobId) {
+        await followLocalization(result.editingSession.editing_session_id, await api.getJob(result.localizationJobId));
+        return;
+      }
       const audit = await api.getEditingSessionAudit(result.editingSession.editing_session_id);
       setAuditEvents(audit.items);
       setProgressLabel("剪辑领域命令已持久化为新版本");
@@ -612,7 +628,7 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
   }
 
   function handleSelectEvidence(item: EvidenceItem) {
-    setSelectedEvidenceId(item.id);
+    setPickedEvidence(previous => ({id: item.id, version: editingSession?.state_version, click: (previous?.click ?? 0) + 1}));
     document.getElementById("editor-workspace")?.scrollIntoView({ behavior: "smooth" });
   }
 
@@ -642,7 +658,7 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
     evidence,
     traceRows,
     canRender,
-    selectedEvidenceId,
+    evidenceSelection,
     handleSelectEvidence,
     handleUpload,
     handleSearch,
@@ -836,7 +852,7 @@ function RenderStatusPage({ workspace }: { workspace: WorkspaceController }) {
             <div className="flex min-h-0 flex-col">
               <div className="mb-3 text-[13px] text-[#8f99a3]">成片预览</div>
               <div className="grid min-h-[360px] flex-1 place-items-center overflow-hidden rounded-[18px] border border-[#282d31] bg-black">
-                {outputUrl ? <video data-testid="render-output-video" src={outputUrl} controls playsInline className="h-full max-h-[560px] w-full object-contain" /> : <div className="flex flex-col items-center gap-4 text-[#66707a]"><Loader2 className="h-10 w-10 animate-spin" /><span>{failed ? "未生成可播放产物" : "等待真实渲染产物"}</span></div>}
+                {outputUrl ? <video data-testid="render-output-video" src={previewMedia(outputUrl)} controls playsInline className="h-full max-h-[560px] w-full object-contain" /> : <div className="flex flex-col items-center gap-4 text-[#66707a]"><Loader2 className="h-10 w-10 animate-spin" /><span>{failed ? "未生成可播放产物" : "等待真实渲染产物"}</span></div>}
               </div>
               <div className="mt-4 flex items-center gap-3 rounded-[14px] border border-[#272b2f] bg-[#111315] p-3">
                 <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[#8a949e]">{outputUrl ?? "成功后返回 MinIO 短时签名地址"}</span>
@@ -1250,7 +1266,9 @@ function TracePanel({ rows }: { rows: WorkspaceTraceRow[] }) {
           <span className="w-[58px] shrink-0 text-[#66707a]">{row.time}</span>
           <span className="min-w-0 flex-1 truncate">{row.name}</span>
           {row.elapsed && <span className="text-[10px] text-[#8b949e]">{row.elapsed}</span>}
-          {row.status === "running" ? (
+          {row.status === "failed" ? (
+            <CircleAlert aria-label="失败" className="h-3.5 w-3.5 text-[#ff9b9b]" />
+          ) : row.status === "running" ? (
             <Clock3 className="h-3.5 w-3.5 animate-spin text-[#6cc7ff]" />
           ) : (
             <CheckCircle2 className="h-3.5 w-3.5 text-[#34d399]" />
@@ -1321,14 +1339,51 @@ function EditorWorkspace({ workspace }: { workspace: WorkspaceController }) {
   const [workspaceMode, setWorkspaceMode] = useState<"edit" | "review">("edit");
   const [fitMode, setFitMode] = useState<"contain" | "cover">("contain");
   const [planTab, setPlanTab] = useState("Editing Plan");
-  const sessionClips = selectPrimaryVideoSegments(workspace.editingSession).map((clip, index) => {
+  const editorRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    function listenToOne(event: Event) {
+      const activePlayer = event.target;
+      if (!(activePlayer instanceof HTMLMediaElement) || activePlayer.paused) return;
+      editor?.querySelectorAll<HTMLMediaElement>("audio,video").forEach(other => {
+        if (other !== activePlayer && !other.paused) other.pause();
+      });
+    }
+    editor.addEventListener("play", listenToOne, true);
+    return () => editor.removeEventListener("play", listenToOne, true);
+  }, []);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [cursor, setCursor] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [playError, setPlayError] = useState("");
+  const version = workspace.editingSession?.state_version;
+  const [selectedClip, setSelectedClip] = useState<{id: string; version?: number; evidence?: EvidenceSelection}>();
+  const pending = useRef<{url: string; time: number; play: boolean; version?: number}>();
+  const sourceOrigins = new Map(workspace.editingSession?.state.sources?.map(source => [source.source_id, source.origin] as const));
+  const sessionClips = selectPrimaryVideoSegments(workspace.editingSession).map((clip, index, segments) => {
     const start = Number(clip.timeline_start_us) / 1_000_000;
-    const duration = Number(clip.timeline_duration_us) / 1_000_000;
+    let label = clip.reason?.trim();
+    if (!label) {
+      const origin = sourceOrigins.get(clip.source_id);
+      if (origin === "user_upload") {
+        const previous = segments[index - 1];
+        label = previous && sourceOrigins.get(previous.source_id) === "licensed_library" ? "切回原片" : "原片画面";
+      } else {
+        label = origin === "licensed_library" ? "资料画面" : `素材片段 ${index + 1}`;
+      }
+    }
     return {
       id: String(clip.segment_id ?? `segment-${index + 1}`),
-      label: String(clip.reason ?? `素材片段 ${index + 1}`),
+      sourceId: clip.source_id,
+      label,
       start,
-      end: start + duration,
+      end: (clip.timeline_start_us + clip.timeline_duration_us) / 1_000_000,
+      sourceStart: clip.source_start_us / 1_000_000,
+      speed: clip.speed ?? 1,
+      url: previewMedia(sessionSourceUrl(workspace.editingSession, clip.source_id)
+        ?? workspace.evidence.find(item => item.id === clip.source_id)?.sourceVideoUrl),
+      hasAudio: selectSourceMedia(workspace.editingSession).find(source => source.media_id === clip.source_id)?.has_audio,
     };
   });
   const sessionSubtitles = selectTextSegments(workspace.editingSession).map((subtitle, index) => {
@@ -1346,16 +1401,86 @@ function EditorWorkspace({ workspace }: { workspace: WorkspaceController }) {
   const visibleSubtitles = sessionSubtitles;
   const timelineDuration = Math.max(1, ...visiblePlan.map((clip) => clip.end));
   const aspectRatio = canvasRatio(workspace.editingSession);
+  const duration = visiblePlan.length ? timelineDuration : 0;
+  const render = workspace.renderResult?.result;
+  const rendered = render && (render.state_version == null || render.state_version === version) ? previewMedia(render.output_url) : undefined;
+  const evidenceUrl = previewMedia(workspace.evidence.find(item => item.active)?.sourceVideoUrl ?? workspace.uploadedVideo?.playback_url);
+  const evidenceSelection = workspace.evidenceSelection;
+  const activeClip = (selectedClip && selectedClip.version === version && selectedClip.evidence === evidenceSelection
+    ? sessionClips.find(clip => clip.id === selectedClip.id) : undefined)
+    ?? (evidenceSelection ? sessionClips.find(clip => clip.sourceId === evidenceSelection.id) : sessionClips[0]);
+  const videoUrl = rendered ?? (activeClip ? activeClip.url : evidenceUrl);
+  function play(video: HTMLVideoElement) {
+    void video.play().catch((error: Error) => {
+      if (error.name !== "AbortError") setPlayError("视频加载失败，请刷新项目后重试。");
+    });
+  }
+  function seek(seconds: number, resume = Boolean(videoRef.current && !videoRef.current.paused)) {
+    const t = Math.max(0, Math.min(duration, seconds));
+    const clip = sessionClips.find(item => t >= item.start && t < item.end)
+      ?? sessionClips.find(item => t === duration && t === item.end);
+    setCursor(t);
+    setPlayError("");
+    const url = rendered ?? clip?.url;
+    if (!url) {
+      pending.current = undefined;
+      videoRef.current?.pause();
+      setPlayError("此位置没有可预览的视频素材。");
+      return;
+    }
+    if (clip) setSelectedClip({id: clip.id, version, evidence: evidenceSelection});
+    const mediaTime = rendered || !clip ? t : clip.sourceStart + (t - clip.start) * clip.speed;
+    const video = videoRef.current;
+    pending.current = {url, time: mediaTime, play: resume, version};
+    if (video && video.readyState >= 1 && video.currentSrc === new URL(url, document.baseURI).href) {
+      pending.current = undefined;
+      video.currentTime = mediaTime;
+      video.playbackRate = rendered ? 1 : clip?.speed ?? 1;
+      if (resume && video.paused) play(video);
+    }
+  }
+  function loaded(video: HTMLVideoElement) {
+    const target = pending.current;
+    pending.current = undefined;
+    setPlayError("");
+    video.playbackRate = rendered ? 1 : activeClip?.speed ?? 1;
+    if (target && target.version === version && target.url === videoUrl) {
+      video.currentTime = target.time;
+      if (target.play) play(video);
+    } else {
+      video.currentTime = rendered ? 0 : activeClip?.sourceStart ?? 0;
+      setCursor(rendered ? 0 : activeClip?.start ?? 0);
+    }
+  }
+  function sync(video: HTMLVideoElement) {
+    if (pending.current || video.seeking || !video.readyState) return;
+    if (!rendered && activeClip) {
+      const editedTime = activeClip.start + (video.currentTime - activeClip.sourceStart) / activeClip.speed;
+      if (video.ended || (editedTime >= activeClip.end && !video.paused)) {
+        const next = sessionClips[sessionClips.indexOf(activeClip) + 1];
+        if (next && Math.abs(next.start - activeClip.end) < 0.000001) { seek(next.start, true); return; }
+        video.pause();
+      }
+      setCursor(Math.min(activeClip.end, Math.max(activeClip.start, editedTime)));
+    } else setCursor(duration ? Math.min(duration, video.currentTime) : video.currentTime);
+  }
   return (
-    <section id="editor-workspace" className="flex min-h-0 min-w-0 flex-col border-r border-[#1b1d1f] bg-[#050606]">
+    <section ref={editorRef} id="editor-workspace" className="flex min-h-0 min-w-0 flex-col border-r border-[#1b1d1f] bg-[#050606]">
       <EditorToolbar mode={workspaceMode} onModeChange={setWorkspaceMode} fitMode={fitMode} onFitModeChange={setFitMode} aspectRatio={aspectRatio} />
       <div data-testid="editor-scroll-region" role="region" aria-label="可滚动视频编辑区域" tabIndex={0} className="flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto p-4 outline-none [scrollbar-color:#31363b_#080909] [scrollbar-width:thin] focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#5aa8d0]">
         <div className="flex min-h-[360px] shrink-0 items-center justify-center">
-          <VideoPreview workspace={workspace} fitMode={fitMode} reviewMode={workspaceMode === "review"} />
+          <VideoPreview key={`${version ?? "upload"}:${evidenceSelection?.click ?? 0}`} videoUrl={videoUrl} videoRef={videoRef} onLoaded={loaded} onTime={sync}
+            onPlaying={setPlaying} onError={() => setPlayError("视频加载失败，请刷新项目后重试。")}
+            fitMode={fitMode} reviewMode={workspaceMode === "review"} />
         </div>
-        <PlayerControls duration={visiblePlan.length ? timelineDuration : 0} aspectRatio={aspectRatio} />
-        <EditingPlan clips={visiblePlan} subtitles={visibleSubtitles} workspace={workspace} activeTab={planTab} onTabChange={setPlanTab} />
-        <MultiTrackTimeline clips={visiblePlan} subtitles={visibleSubtitles} totalDuration={timelineDuration} />
+        <PlayerControls duration={duration || videoRef.current?.duration || 0} cursor={cursor} playing={playing}
+          onSeek={t => duration ? seek(t) : videoRef.current && (videoRef.current.currentTime = Math.max(0, t))}
+          onToggle={() => { const video = videoRef.current; if (!video) return;
+            if (!video.paused) video.pause(); else if (duration && cursor >= duration) seek(0, true); else play(video);
+          }} aspectRatio={aspectRatio} />
+        {playError && <p role="alert" className="text-xs text-amber-200">{playError}</p>}
+        <EditingPlan clips={visiblePlan} subtitles={visibleSubtitles} workspace={workspace} activeTab={planTab} onTabChange={setPlanTab} onSeek={seek} />
+        <MultiTrackTimeline clips={visiblePlan} subtitles={visibleSubtitles} totalDuration={timelineDuration} cursor={cursor} onSeek={seek} />
       </div>
     </section>
   );
@@ -1397,13 +1522,11 @@ function EditorToolbar({
   );
 }
 
-function VideoPreview({ workspace, fitMode, reviewMode }: { workspace: WorkspaceController; fitMode: "contain" | "cover"; reviewMode: boolean }) {
-  const runView = workspace.agentRun ? mapAgenticRunToWorkspace(workspace.agentRun) : undefined;
-  const videoUrl =
-    workspace.renderResult?.result?.output_url ??
-    workspace.evidence.find((item) => item.active)?.sourceVideoUrl ??
-    runView?.selectedSegment?.source_video_url ??
-    workspace.uploadedVideo?.playback_url;
+function VideoPreview({ videoUrl, videoRef, onLoaded, onTime, onPlaying, onError, fitMode, reviewMode }: {
+  videoUrl?: string; videoRef: React.RefObject<HTMLVideoElement>; fitMode: "contain" | "cover"; reviewMode: boolean;
+  onLoaded: (video: HTMLVideoElement) => void; onTime: (video: HTMLVideoElement) => void;
+  onPlaying: (value: boolean) => void; onError: () => void;
+}) {
   return (
     <div className="relative w-full max-w-[980px] overflow-hidden rounded-[12px] border border-[#24272a] bg-black shadow-[0_24px_80px_rgba(0,0,0,0.45)]">
       <div className="aspect-video">
@@ -1411,6 +1534,12 @@ function VideoPreview({ workspace, fitMode, reviewMode }: { workspace: Workspace
           {videoUrl ? (
             <video
               data-testid="camcat-video-preview"
+              ref={videoRef}
+              onLoadedMetadata={event => onLoaded(event.currentTarget)}
+              onTimeUpdate={event => onTime(event.currentTarget)}
+              onSeeked={event => onTime(event.currentTarget)}
+              onEnded={event => onTime(event.currentTarget)}
+              onPlay={() => onPlaying(true)} onPause={() => onPlaying(false)} onError={onError}
               className={`absolute inset-0 z-20 h-full w-full bg-black ${fitMode === "contain" ? "object-contain" : "object-cover"}`}
               src={videoUrl}
               controls
@@ -1434,32 +1563,26 @@ function VideoPreview({ workspace, fitMode, reviewMode }: { workspace: Workspace
   );
 }
 
-function PlayerControls({ duration, aspectRatio }: { duration: number; aspectRatio: string }) {
-  const control = (action: "start" | "back" | "toggle" | "forward" | "end") => {
-    const video = document.querySelector<HTMLVideoElement>("[data-testid='camcat-video-preview']");
-    if (!video) return;
-    if (action === "start") video.currentTime = 0;
-    if (action === "back") video.currentTime = Math.max(0, video.currentTime - 5);
-    if (action === "toggle") void (video.paused ? video.play() : video.pause());
-    if (action === "forward") video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 5);
-    if (action === "end" && Number.isFinite(video.duration)) video.currentTime = video.duration;
-  };
+function PlayerControls({ duration, aspectRatio, cursor, playing, onSeek, onToggle }: {
+  duration: number; aspectRatio: string; cursor: number; playing: boolean;
+  onSeek: (seconds: number) => void; onToggle: () => void;
+}) {
   return (
     <div className="flex h-[52px] shrink-0 items-center justify-between rounded-[10px] border border-[#1f2224] bg-[#080909] px-4">
       <div className="flex items-center gap-3 text-[#77818b]">
         <PanelRight className="h-4 w-4" />
         <span className="font-mono text-[11px]">
-          <span className="text-[#e8edf1]">00:00</span> / {formatTime(duration)}
+          <span className="text-[#e8edf1]">{formatTime(cursor)}</span> / {formatTime(duration)}
         </span>
       </div>
       <div className="flex items-center gap-2 text-[#a3adb6]">
-        <ControlButton icon={StepBack} label="跳到开头" onClick={() => control("start")} />
-        <ControlButton icon={SkipBack} label="后退 5 秒" onClick={() => control("back")} />
-        <button type="button" onClick={() => control("toggle")} aria-label="播放或暂停" className="grid h-9 w-9 place-items-center rounded-full bg-[#f5f7f8] text-[#050606] transition hover:bg-white">
-          <Play className="ml-0.5 h-4 w-4 fill-current" />
+        <ControlButton icon={StepBack} label="跳到开头" onClick={() => onSeek(0)} />
+        <ControlButton icon={SkipBack} label="后退 5 秒" onClick={() => onSeek(Math.max(0, cursor - 5))} />
+        <button type="button" onClick={onToggle} aria-label="播放或暂停" className="grid h-9 w-9 place-items-center rounded-full bg-[#f5f7f8] text-[#050606] transition hover:bg-white">
+          {playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="ml-0.5 h-4 w-4 fill-current" />}
         </button>
-        <ControlButton icon={SkipForward} label="前进 5 秒" onClick={() => control("forward")} />
-        <ControlButton icon={StepForward} label="跳到结尾" onClick={() => control("end")} />
+        <ControlButton icon={SkipForward} label="前进 5 秒" onClick={() => onSeek(Math.min(duration, cursor + 5))} />
+        <ControlButton icon={StepForward} label="跳到结尾" onClick={() => onSeek(duration)} />
       </div>
       <div className="flex items-center gap-3 text-[#77818b]">
         <span className="rounded-[8px] border border-[#25282b] bg-[#0e0f10] px-2 py-1 font-mono text-[10px] text-[#cbd3da]">
@@ -1472,7 +1595,7 @@ function PlayerControls({ duration, aspectRatio }: { duration: number; aspectRat
   );
 }
 
-function EditingPlan({ clips, subtitles, workspace, activeTab, onTabChange }: { clips: TimelineClip[]; subtitles: TimelineClip[]; workspace: WorkspaceController; activeTab: string; onTabChange: (tab: string) => void }) {
+function EditingPlan({ clips, subtitles, workspace, activeTab, onTabChange, onSeek }: { clips: (TimelineClip & OriginalClip)[]; subtitles: TimelineClip[]; workspace: WorkspaceController; activeTab: string; onTabChange: (tab: string) => void; onSeek: (seconds: number) => void }) {
   const [selectedClipId, setSelectedClipId] = useState<string>();
   const [draggedClipId, setDraggedClipId] = useState<string>();
   const displayedClips = activeTab === "Subtitles" ? subtitles : activeTab === "Audit Log" ? [] : clips;
@@ -1497,6 +1620,7 @@ function EditingPlan({ clips, subtitles, workspace, activeTab, onTabChange }: { 
       </div>
       {activeTab === "译制" ? (workspace.editingSession ? <LocalizationPanel
         key={workspace.editingSession.editing_session_id} api={workspace.api} session={workspace.editingSession}
+        originalClips={clips}
         onChanged={workspace.handleRefreshSession}
         onRenderReady={workspace.handleLocalizedRenderReady}
         disabled={["uploading", "searching", "rendering"].includes(workspace.status)}
@@ -1518,7 +1642,9 @@ function EditingPlan({ clips, subtitles, workspace, activeTab, onTabChange }: { 
           <button
             key={segment.id}
             type="button"
-            onClick={() => setSelectedClipId(segment.id)}
+            data-testid={activeTab === "Subtitles" ? "subtitle-cue" : undefined}
+            data-start={segment.start}
+            onClick={() => { setSelectedClipId(segment.id); onSeek(segment.start); }}
             draggable={activeTab !== "Subtitles"}
             onDragStart={() => setDraggedClipId(segment.id)}
             onDragOver={(event) => event.preventDefault()}
@@ -1563,25 +1689,43 @@ function MultiTrackTimeline({
   clips,
   subtitles,
   totalDuration,
+  cursor,
+  onSeek,
 }: {
   clips: TimelineClip[];
   subtitles: TimelineClip[];
   totalDuration: number;
+  cursor: number;
+  onSeek: (time: number) => void;
 }) {
   const hasContent = clips.length > 0;
-  const playheadPercent = 0;
+  const playheadPercent = Math.min(100, Math.max(0, cursor / totalDuration * 100));
+  const rail = useRef<HTMLDivElement>(null);
+  function seekAt(x: number) {
+    const rect = rail.current?.getBoundingClientRect();
+    if (rect?.width) onSeek(Math.max(0, Math.min(1, (x - rect.left) / rect.width)) * totalDuration);
+  }
 
   return (
     <div className="min-h-[256px] shrink-0 overflow-hidden rounded-[12px] border border-[#1b1d1f] bg-[#080909]">
       <div className="relative h-full px-4 py-3">
         <TimelineRuler totalDuration={totalDuration} />
-        <div className="pointer-events-none absolute bottom-3 left-[92px] right-4 top-3 z-30">
+        <div ref={rail} className="pointer-events-none absolute bottom-3 left-[92px] right-4 top-3 z-30">
+          {hasContent && <input type="range" min="0" max={totalDuration} step="0.01" value={cursor}
+            aria-label="时间线播放头" aria-valuemax={totalDuration} aria-valuenow={cursor} aria-valuetext={formatTime(cursor)}
+            onChange={event => onSeek(Number(event.target.value))}
+            className="peer pointer-events-auto absolute -top-2 h-7 w-full cursor-ew-resize touch-none opacity-0" />}
           <div
-            className="absolute bottom-0 top-0 w-px bg-[#f5f7f8] shadow-[0_0_14px_rgba(245,247,248,0.42)]"
+            className="absolute bottom-0 top-0 w-px bg-[#f5f7f8] shadow-[0_0_14px_rgba(245,247,248,0.42)] peer-focus-visible:bg-sky-400"
             style={{ left: `${playheadPercent}%` }}
           >
             <span className="absolute -top-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-full bg-[#f5f7f8]" />
           </div>
+          {hasContent && <div aria-hidden="true" style={{left: `${playheadPercent}%`}}
+            className="pointer-events-auto absolute bottom-0 top-5 w-3 -translate-x-1/2 cursor-ew-resize touch-none"
+            onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); seekAt(event.clientX); }}
+            onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) seekAt(event.clientX); }}
+          />}
         </div>
 
         <TimelineTrack label="Video" height="h-[42px]">
@@ -1591,7 +1735,7 @@ function MultiTrackTimeline({
           <ClipLayer clips={clips} totalDuration={totalDuration} />
         </TimelineTrack>
         <TimelineTrack label="Subtitle">
-          <ClipLayer clips={subtitles} subtitle totalDuration={totalDuration} />
+          <ClipLayer clips={subtitles} subtitle totalDuration={totalDuration} onSeek={onSeek} />
         </TimelineTrack>
         <TimelineTrack label="Audio">
           <AudioTrack active={hasContent} />
@@ -1606,7 +1750,7 @@ function MultiTrackTimeline({
 
 function TimelineRuler({ totalDuration }: { totalDuration: number }) {
   return (
-    <div className="ml-[76px] grid h-5 grid-cols-6 border-b border-[#1b1d1f] font-mono text-[10px] text-[#68717b]">
+    <div className="ml-[76px] flex h-5 justify-between border-b border-[#1b1d1f] font-mono text-[10px] text-[#68717b]">
       {Array.from({ length: 6 }, (_, index) => formatTime((totalDuration * index) / 5)).map((time, index) => (
         <div key={index} className="relative">
           <span>{time}</span>
@@ -1660,10 +1804,12 @@ function ClipLayer({
   clips,
   subtitle,
   totalDuration,
+  onSeek,
 }: {
   clips: TimelineClip[];
   subtitle?: boolean;
   totalDuration: number;
+  onSeek?: (seconds: number) => void;
 }) {
   return (
     <div className="relative h-full w-full">
@@ -1685,7 +1831,8 @@ function ClipLayer({
               width: `${((clip.end - clip.start) / totalDuration) * 100}%`,
             }}
           >
-            <span className="truncate">{clip.label}</span>
+            {onSeek ? <button type="button" className="h-full w-full truncate text-left" onClick={() => onSeek(clip.start)}>{clip.label}</button> :
+              <span className="truncate">{clip.label}</span>}
           </div>
         );
       })}
@@ -1821,22 +1968,21 @@ function CreateTaskBoardCard({workspace}: {workspace: WorkspaceController}) {
   );
 }
 
-function ToolCallRow({ name, time, status = "done" }: { name: string; time: string; status?: "done" | "running" }) {
+function ToolCallRow({ name, time, status = "done" }: { name: string; time: string; status?: WorkspaceTraceRow["status"] }) {
   const [expanded, setExpanded] = useState(false);
+  const {label, color, icon: StatusIcon} = {
+    done: {label: "已完成", color: "text-[#34d399]", icon: CheckCircle2},
+    running: {label: "运行中", color: "text-[#6cc7ff]", icon: Loader2},
+    failed: {label: "失败", color: "text-[#ff9b9b]", icon: CircleAlert},
+  }[status];
   return (
-    <button type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} title={expanded ? `节点 ${name} 已完成，点击收起` : `展开节点 ${name}`} className={`${expanded ? "min-h-14" : "h-10"} flex w-full items-center justify-between rounded-[12px] border border-[#24272a] bg-[#0c0d0e] px-3 text-left transition hover:bg-[#111213]`}>
+    <button type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} title={expanded ? `节点 ${name} ${label}，点击收起` : `展开节点 ${name}`} className={`${expanded ? "min-h-14" : "h-10"} flex w-full items-center justify-between rounded-[12px] border border-[#24272a] bg-[#0c0d0e] px-3 text-left transition hover:bg-[#111213]`}>
       <span className="flex min-w-0 items-center gap-2 text-[12px] text-[#c5cdd4]">
-        {status === "running" ? (
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#6cc7ff]" />
-        ) : (
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#34d399]" />
-        )}
+        <StatusIcon className={`h-3.5 w-3.5 shrink-0 ${color} ${status === "running" ? "animate-spin" : ""}`} />
         <span><span className="block truncate">{name}</span>{expanded && <span className="mt-0.5 block font-mono text-[9px] text-[#68717b]">LangGraph node execution recorded</span>}</span>
       </span>
       <span className="flex items-center gap-2 text-[10px] text-[#737b84]">
-        <span className={status === "running" ? "text-[#6cc7ff]" : "text-[#34d399]"}>
-          {status === "running" ? "运行中" : "已完成"}
-        </span>
+        <span className={color}>{label}</span>
         <span className="font-mono">{time}</span>
         <ChevronDown className="h-3.5 w-3.5" />
       </span>

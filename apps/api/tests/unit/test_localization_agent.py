@@ -1,9 +1,11 @@
 """Pure tool contracts and source preparation; providers are exercised separately."""
 
 import pytest
+from camcat.domain.project import EditingProjectV2
 from camcat.domain.reducer import reduce_commands
-from camcat.localization.agent import LocalizationAction, may_request_localization
-from camcat.localization.source_draft import source_draft_commands
+from camcat.editing.captions import source_captions
+from camcat.localization.agent import LocalizationAction, may_request_localization, resolve_action
+from camcat.localization.source_draft import prepare_edited_dialogue, source_draft_commands
 from pydantic import ValidationError
 from test_localization import source_project
 
@@ -26,8 +28,45 @@ def test_tool_arguments_are_bounded_and_do_not_include_review_or_commands():
         LocalizationAction(action="dub", original_audio_volume=3)
 
 
+def test_explicit_trim_and_dub_keeps_the_verbatim_edit_without_a_model_round_trip():
+    from unittest.mock import Mock
+
+    model = Mock()
+    edit = "仅使用我上传的地球科普原片，截取第 3 秒到第 20 秒，剪成 17 秒的 16:9 横屏短片"
+    route = resolve_action(edit + "把原文字幕翻译成英文并配音替换原声", source_project(), model)
+    assert (route.action, route.target_language, route.original_audio_volume) == (
+        "translate_and_dub",
+        "en",
+        0,
+    )
+    assert route.edit_instruction == edit + "，添加原文字幕。"
+    separate = resolve_action("把当前原文字幕翻译成英文并配音，替换原声。", source_project(), model)
+    assert separate.action == route.action and separate.edit_instruction is None
+    model.json_completion.assert_not_called()
+
+
 def test_source_preparation_preserves_an_existing_edit():
     assert source_draft_commands(source_project()) == []
+
+
+def test_dubbing_a_narrator_preserves_the_original_cutaway_instruction():
+    from unittest.mock import Mock
+
+    model = Mock()
+    edit = (
+        "取原片第 3 秒到第 20 秒，剪成 17 秒横屏视频，"
+        "片头记者出镜的部分，改成与其内容相关的资料画面再切回原片"
+    )
+    route = resolve_action(
+        edit + "，把记者解说翻译成英文字幕，并用英文配音替换中文原声。", source_project(), model
+    )
+    assert route.edit_instruction == edit + "，添加原文字幕。"
+    assert (route.action, route.target_language, route.original_audio_volume) == (
+        "translate_and_dub",
+        "en",
+        0,
+    )
+    model.json_completion.assert_not_called()
 
 
 def test_source_preparation_uses_actual_asr_cues_and_original_duration():
@@ -110,3 +149,60 @@ def test_direct_localization_excludes_overlapping_retrieval_windows_and_groups_s
     assert cues[0].text == "实际识别原文"
     assert (cues[0].start_us, cues[0].duration_us) == (1_000_000, 2_000_000)
     assert len(after.metadata["source_segments"]) == 3
+
+
+def test_auto_captions_group_and_use_only_trailing_silence_within_the_cut():
+    doc = source_project().model_dump(mode="json", by_alias=True)
+    doc["metadata"]["source_segments"] = [
+        {
+            "media_id": "original",
+            "start_time": 0,
+            "transcript_cues": [
+                {"start": 0.5, "end": 1, "text": "Hello"},
+                {"start": 1.05, "end": 2, "text": "world"},
+                {"start": 4.0, "end": 4.75, "text": "Bye"},
+            ],
+        }
+    ]
+    track = doc["timeline"]["tracks"][1]
+    track["track_id"] = "text-captions"
+    track["segments"] = [
+        cue.model_dump(mode="json")
+        for cue in source_captions(EditingProjectV2.model_validate(doc)).values()
+    ]
+    project = EditingProjectV2.model_validate(doc)
+    result = reduce_commands(project, prepare_edited_dialogue(project, None)).project
+    phrases = next(t for t in result.timeline.tracks if t.track_id == "text-captions").segments
+    assert [(cue.text, cue.start_us, cue.duration_us) for cue in phrases] == [
+        ("Hello world", 500_000, 3_000_000),
+        ("Bye", 4_000_000, 1_000_000),
+    ]
+    track["segments"][0]["text"] = "Manually corrected"
+    assert prepare_edited_dialogue(EditingProjectV2.model_validate(doc), None) == []
+
+
+def test_only_fresh_machine_captions_with_planner_ids_can_use_asr_timecodes():
+    doc = source_project().model_dump(mode="json", by_alias=True)
+    track = doc["timeline"]["tracks"][1]
+    track["track_id"] = "planner_track"
+    doc["metadata"]["source_segments"] = [
+        {
+            "media_id": "original",
+            "start_time": 0,
+            "transcript_cues": [
+                {"start": 0.5, "end": 1, "text": track["segments"][0]["text"]},
+                {"start": 3.1, "end": 4, "text": track["segments"][1]["text"]},
+            ],
+        }
+    ]
+    project = EditingProjectV2.model_validate(doc)
+    assert prepare_edited_dialogue(project, None) == []
+    prepared = reduce_commands(
+        project, prepare_edited_dialogue(project, None, fresh_agent_edit=True)
+    ).project
+    assert [cue.start_us for cue in prepared.timeline.tracks[-1].segments] == [500_000, 3_100_000]
+    track["segments"][0]["text"] = "Edited copy"
+    assert (
+        prepare_edited_dialogue(EditingProjectV2.model_validate(doc), None, fresh_agent_edit=True)
+        == []
+    )

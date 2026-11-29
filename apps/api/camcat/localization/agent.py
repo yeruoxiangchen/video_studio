@@ -8,17 +8,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from camcat.domain.project import EditingProjectV2
+from camcat.domain.project import AudioTrack, EditingProjectV2, VideoSegment, VideoTrack
+from camcat.editing.policies import explicit_source_range
+from camcat.editing.spoken_edges import quoted_edge_trim
+from camcat.editing.text import mask_quoted_text, negated_prefix
 from camcat.localization.schemas import DubRequest, TranslateRequest
-from camcat.schemas import EditingSessionResponse, JobResponse
+from camcat.schemas import AgentEditRequest, EditingSessionResponse, JobResponse
 from camcat.services.providers import QwenChatClient
-
-
-class AgentDispatchResponse(BaseModel):
-    action: Literal["edit", "translate", "dub", "translate_and_dub", "clarify"]
-    message: str
-    session: EditingSessionResponse
-    job: JobResponse | None = None
 
 
 class LocalizationAction(TranslateRequest):
@@ -28,6 +24,27 @@ class LocalizationAction(TranslateRequest):
     allow_duration_rewrite: bool = False
     original_audio_volume: float = Field(default=0, ge=0, le=1)
     message: str = Field(default="", max_length=500)
+
+
+class RoutingDecision(LocalizationAction):
+    edit_instruction: str | None = Field(default=None, min_length=1, max_length=8000)
+
+
+class AfterEditLocalization(LocalizationAction):
+    action: Literal["translate", "dub", "translate_and_dub"]
+
+
+class StreamEditRequest(AgentEditRequest):
+    after_edit: AfterEditLocalization | None = None
+
+
+class AgentDispatchResponse(BaseModel):
+    action: Literal["edit", "translate", "dub", "translate_and_dub", "clarify"]
+    message: str
+    session: EditingSessionResponse
+    job: JobResponse | None = None
+    edit_instruction: str | None = None
+    after_edit: AfterEditLocalization | None = None
 
 
 def may_request_localization(instruction: str) -> bool:
@@ -42,13 +59,76 @@ def may_request_localization(instruction: str) -> bool:
 
 def resolve_action(
     instruction: str, project: EditingProjectV2, llm: QwenChatClient
-) -> LocalizationAction:
+) -> RoutingDecision:
     if not may_request_localization(instruction):
-        return LocalizationAction(action="edit")
+        # A timing/text edit also invalidates the translated and voiced version.
+        # Carry over its language and mix when the user requests just an edge trim.
+        metadata = project.metadata.get("localization") or {}
+        tracks = {t.track_id for t in project.timeline.tracks}
+        if (
+            "localization-subtitles" in tracks
+            and metadata.get("language")
+            and quoted_edge_trim(instruction)
+        ):
+            saved = metadata.get("original_audio_volumes", {})
+            ratios = [
+                (s.audio_volume if isinstance(s, VideoSegment) else s.volume) / saved[s.segment_id]
+                for t in project.timeline.tracks
+                if isinstance(t, (VideoTrack, AudioTrack))
+                for s in t.segments
+                if saved.get(s.segment_id, 0) > 0
+            ]
+            return RoutingDecision(
+                action="translate_and_dub" if "localization-dialogue" in tracks else "translate",
+                target_language=metadata["language"],
+                source_track_id=metadata["source_track_id"],
+                original_audio_volume=min(1.0, ratios[0]) if ratios else 0,
+                edit_instruction=instruction,
+            )
+        return RoutingDecision(action="edit")
+    literal = re.search(
+        r"(?:把|将)(?:当前|剪好后|剪辑后)?的?"
+        r"(?:(?:原文|中文)?字幕|(?:记者|主持人|主播|原片|视频)?的?(?:解说|旁白|口播))\s*"
+        r"(?:翻译[成为]?|译成|译为)(?P<language>英文|英语|中文|日文|日语|法语|西班牙语)"
+        r"(?:字幕)?(?P<dub>[，,\s]*(?:并且|并|再)?(?:用(?P=language))?配音"
+        r"(?:[，,\s]*并?替换(?:中文|英文|日文|日语|英语|法语|西班牙语)?原声)?)?[。！!\s]*$",
+        mask_quoted_text(instruction),
+    )
+    if literal:
+        edit = instruction[: literal.start()].rstrip("，,；;。 ")
+        if (not edit or explicit_source_range(edit)) and not (
+            negated_prefix(edit)
+            or re.search(r"能否|能不能|是否|可以吗|假如|如果|请问|[?？]", edit)
+            or may_request_localization(edit)
+        ):
+            languages = {
+                "英文": "en",
+                "英语": "en",
+                "中文": "zh",
+                "日文": "ja",
+                "日语": "ja",
+                "法语": "fr",
+                "西班牙语": "es",
+            }
+            return RoutingDecision(
+                action="translate_and_dub" if literal["dub"] else "translate",
+                target_language=languages[literal["language"]],
+                edit_instruction=edit + "，添加原文字幕。" if edit else None,
+            )
     metadata = project.metadata.get("localization", {})
     result = llm.json_completion(
         system=(
-            "You select one video workstation tool from the user's CURRENT request. "
+            "Plan spatial/temporal editing and subtitle localization independently. "
+            "If the user asks for BOTH an edit and localization, select the localization "
+            "action and set edit_instruction to the complete EDIT-ONLY request, in the "
+            "user's language. Preserve source constraints, trim times, duration, aspect "
+            "ratio and title. Include original spoken subtitles for subsequent translation. "
+            "A cut AND a translation are two required steps even without punctuation. "
+            "Example: 截取第5秒到第12秒剪成横屏再翻译成英文并配音 => "
+            "action=translate_and_dub, edit_instruction="
+            "截取原片第5秒到第12秒剪成横屏，添加原文字幕. "
+            "For localization alone, including requests referring to an already-edited clip, "
+            "edit_instruction MUST be null. Never invent an edit. For edit or clarify set it null. "
             "Return JSON only. "
             "edit: trimming, selecting shots, adding subtitles, or quoted dialogue about "
             "translation. "
@@ -83,10 +163,10 @@ def resolve_action(
             },
             ensure_ascii=False,
         ),
-        response_schema=LocalizationAction.model_json_schema(),
+        response_schema=RoutingDecision.model_json_schema(),
         temperature=0,
     )
-    return LocalizationAction.model_validate(result)
+    return RoutingDecision.model_validate(result)
 
 
 def dubbing_request(action: LocalizationAction, *, version: int) -> DubRequest:

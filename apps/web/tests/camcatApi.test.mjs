@@ -379,6 +379,24 @@ test("SSE parser keeps node progress and completed session boundaries", async ()
   assert.deepEqual(events.map((item) => item.event), ["node_completed", "completed"]);
 });
 
+test("a reported graph failure stays visible and does not trigger reconnection", async () => {
+  const { createCamCatApiClient } = await loadApiModule();
+  const requests = [];
+  const events = [];
+  const client = createCamCatApiClient({
+    baseUrl: "http://camcat.test",
+    userId: "designer",
+    fetchImpl: async (url) => {
+      requests.push(url);
+      if (!url.endsWith("/agent/stream")) return response({ status: "failed", error: "older summary" });
+      return new Response('event: failed\ndata: {"graph_run_id":"g1","node":"generate_subtitles","status":"failed","message":"生成字幕失败。时间线未通过校验。"}\n\n');
+    },
+  });
+  await assert.rejects(client.runEditingAgentStream("s1", 1, "edit", event => events.push(event)), /生成字幕失败/);
+  assert.equal(requests.length, 1);
+  assert.equal(events.at(-1).status, "failed");
+});
+
 test("interrupted agent stream replays numbered events before polling truth", async () => {
   const { createCamCatApiClient } = await loadApiModule();
   const urls = [];

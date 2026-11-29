@@ -28,13 +28,19 @@ from camcat.domain.commands import EditCommandBatch
 from camcat.domain.project import EditingProjectV2
 from camcat.domain.reducer import CommandConflict
 from camcat.domain.state_patch import PatchConflict
-from camcat.editing.policies import expiry_for_upload
-from camcat.localization.agent import AgentDispatchResponse, dubbing_request, resolve_action
+from camcat.editing.policies import expiry_for_upload, explicit_source_range
+from camcat.localization.agent import (
+    AfterEditLocalization,
+    AgentDispatchResponse,
+    StreamEditRequest,
+    dubbing_request,
+    resolve_action,
+)
 from camcat.localization.api import create_localization_router
 from camcat.localization.operations import current_localization, enqueue_localization
 from camcat.localization.plans import validate_dubbed_state
 from camcat.localization.schemas import TranslateRequest
-from camcat.localization.source_draft import source_draft_commands
+from camcat.localization.source_draft import prepare_edited_dialogue, source_draft_commands
 from camcat.media.ffmpeg import MediaCommandError, probe
 from camcat.models import (
     Asset,
@@ -659,12 +665,64 @@ def _job_response(job: Job) -> JobResponse:
     )
 
 
+def _edited_library_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
+    video_ids = {
+        clip["source_id"]
+        for track in document.get("timeline", {}).get("tracks", [])
+        if track["type"] == "video"
+        for clip in track["segments"]
+    }
+    return [
+        ref
+        for ref in document.get("sources", [])
+        if ref["origin"] == "licensed_library" and ref["source_id"] in video_ids
+    ]
+
+
+def _library_previews(
+    db: Session, documents: Sequence[dict[str, Any]]
+) -> dict[tuple[str, str], dict[str, str]]:
+    ids: set[UUID] = set()
+    for doc in documents:
+        for ref in _edited_library_sources(doc):
+            try:
+                ids.add(UUID(ref["source_id"]))
+            except ValueError:
+                continue
+    if not ids:
+        return {}
+    # Editing uses the shared licensed catalogue. Only sign keys registered to real segments.
+    rows = db.execute(
+        select(Segment.id, Segment.storage_key, Asset.filename)
+        .join(Asset, Asset.id == Segment.asset_id)
+        .where(Segment.id.in_(ids))
+    )
+    return {
+        (str(segment_id), key): {
+            "filename": name,
+            "playback_url": services.object_store.signed_url(key),
+        }
+        for segment_id, key, name in rows
+    }
+
+
 def _editing_session_response(
-    session: EditingSession, *, version: int, document: dict[str, Any]
+    db: Session,
+    session: EditingSession,
+    *,
+    version: int,
+    document: dict[str, Any],
+    previews: dict[tuple[str, str], dict[str, str]] | None = None,
 ) -> EditingSessionResponse:
     """Add short-lived playback URLs without persisting them in version history."""
     state = deepcopy(document)
     metadata = state.setdefault("metadata", {})
+    if previews is None:
+        previews = _library_previews(db, [document])
+    for ref in _edited_library_sources(state):
+        preview = previews.get((ref["source_id"], ref["storage_key"]))
+        if preview:
+            ref.setdefault("metadata", {}).update(preview)
     for media in metadata.get("source_media") or []:
         storage_key = media.get("storage_key")
         if storage_key:
@@ -720,11 +778,13 @@ def _project_sessions(
         .order_by(EditingSession.id)
     )
     sessions: dict[UUID, list[dict[str, Any]]] = {}
-    for session, state in db.execute(query):
+    rows = db.execute(query).all()
+    previews = _library_previews(db, [state.document for _, state in rows])
+    for session, state in rows:
         assert session.project_id is not None
         sessions.setdefault(session.project_id, []).append(
             _editing_session_response(
-                session, version=state.version, document=state.document
+                db, session, version=state.version, document=state.document, previews=previews
             ).model_dump(mode="json")
         )
     return sessions
@@ -808,16 +868,18 @@ def replay_graph_run_events(
         raise HTTPException(404, "Graph Run 不存在")
 
     def replay() -> Any:
+        failure = _graph_failure_message(run) if run.status == JobStatus.FAILED else None
         for index, item in enumerate(run.node_trace, start=1):
             if index > after:
+                node_failed = item.get("status") == "failed"
                 yield _sse(
-                    "node_completed",
+                    "node_failed" if node_failed else "node_completed",
                     {
                         "graph_run_id": str(run.id),
                         "node": item.get("node_name"),
                         "status": item.get("status"),
                         "duration_ms": item.get("duration_ms"),
-                        "message": f"{item.get('node_name')} 已完成",
+                        "message": failure if node_failed else f"{item.get('node_name')} 已完成",
                     },
                     event_id=index,
                 )
@@ -826,7 +888,7 @@ def replay_graph_run_events(
             {
                 "graph_run_id": str(run.id),
                 "status": run.status.value,
-                "message": f"Graph Run {run.status.value}",
+                "message": failure or f"Graph Run {run.status.value}",
             },
             event_id=len(run.node_trace) + 1,
         )
@@ -888,7 +950,7 @@ def create_editing_session(
         transient_expires_at=transient_expires_at,
         project_id=request.project_id,
     )
-    return _editing_session_response(session, version=state.version, document=state.document)
+    return _editing_session_response(db, session, version=state.version, document=state.document)
 
 
 @app.get("/api/v1/editing/sessions", response_model=PageResponse)
@@ -912,11 +974,12 @@ def list_editing_sessions(
     page, next_cursor = _slice_page(sessions, limit)
     items: list[dict[str, Any]] = []
     repository = StateRepository(db)
-    for session in page:
-        _, state = repository.current(session.id, owner_id=owner_id)
+    current = [repository.current(session.id, owner_id=owner_id) for session in page]
+    previews = _library_previews(db, [state.document for _, state in current])
+    for session, state in current:
         items.append(
             _editing_session_response(
-                session, version=state.version, document=state.document
+                db, session, version=state.version, document=state.document, previews=previews
             ).model_dump(mode="json")
         )
     return PageResponse(items=items, next_cursor=next_cursor)
@@ -925,7 +988,7 @@ def list_editing_sessions(
 @app.get("/api/v1/editing/sessions/{session_id}", response_model=EditingSessionResponse)
 def get_editing_session(session_id: UUID, db: Db, owner_id: Owner) -> EditingSessionResponse:
     session, state = StateRepository(db).current(session_id, owner_id=owner_id)
-    return _editing_session_response(session, version=state.version, document=state.document)
+    return _editing_session_response(db, session, version=state.version, document=state.document)
 
 
 @app.delete("/api/v1/editing/sessions/{session_id}", status_code=204)
@@ -1054,7 +1117,9 @@ def apply_edit_commands(
     return EditCommandBatchResponse(
         editing_session_id=session.id,
         state_version=state.version,
-        state=EditingProjectV2.model_validate(state.document),
+        state=_editing_session_response(
+            db, session, version=state.version, document=state.document
+        ).state,
         audit=CommandAuditResponse(
             patch_id=audit.patch_id,
             base_version=audit.base_version,
@@ -1078,7 +1143,7 @@ def rollback_editing_session(
     )
     session = db.get(EditingSession, session_id)
     assert session is not None
-    return _editing_session_response(session, version=state.version, document=state.document)
+    return _editing_session_response(db, session, version=state.version, document=state.document)
 
 
 @app.post("/api/v1/editing/sessions/{session_id}/agent/dispatch")
@@ -1094,9 +1159,25 @@ def dispatch_editing_agent(
             action=action.action,
             message=action.message,
             session=_editing_session_response(
-                session, version=version.version, document=version.document
+                db, session, version=version.version, document=version.document
             ),
         )
+    followup = AfterEditLocalization.model_validate(action.model_dump(exclude={"edit_instruction"}))
+    _check_dubbing_support(followup)
+    if action.edit_instruction:
+        return AgentDispatchResponse(
+            action="edit",
+            edit_instruction=action.edit_instruction,
+            after_edit=followup,
+            message="先剪辑原片，再按剪辑后的时间线译制。",
+            session=_editing_session_response(
+                db, session, version=version.version, document=version.document
+            ),
+        )
+    return _start_agent_localization(session_id, version.version, followup, db, owner_id)
+
+
+def _check_dubbing_support(action: AfterEditLocalization) -> None:
     if action.action in {"dub", "translate_and_dub"} and (
         not settings.tts_base_url
         or not settings.tts_api_key.get_secret_value()
@@ -1107,16 +1188,61 @@ def dispatch_editing_agent(
         raise HTTPException(
             422, "当前配音服务仅支持 " + "、".join(settings.tts_languages) + "，可先单独翻译字幕"
         )
+
+
+def _start_agent_localization(
+    session_id: UUID,
+    base_version: int,
+    action: AfterEditLocalization,
+    db: Session,
+    owner_id: str,
+    *,
+    require_edited_video: bool = False,
+    planned_from_upload: bool = False,
+    commit: bool = True,
+) -> AgentDispatchResponse:
+    session, version, project = current_localization(session_id, db, owner_id)
+    if version.version != base_version:
+        raise PatchConflict(expected_version=base_version, current_version=version.version)
+    if require_edited_video and not any(
+        t.type == "video" and t.segments for t in project.timeline.tracks
+    ):
+        raise ValueError("剪辑没有生成视频片段，无法按剪辑结果译制")
     # The model never emits domain commands or a human review approval.
-    commands = source_draft_commands(project)
+    commands = source_draft_commands(project, fit_dubbing=action.action == "translate_and_dub")
+    if not commands and action.action == "translate_and_dub":
+        edit_reason = (
+            db.scalar(
+                select(StatePatch.reason).where(
+                    StatePatch.session_id == session_id,
+                    StatePatch.result_version == version.version,
+                    StatePatch.actor == "camcat-agent",
+                )
+            )
+            if planned_from_upload or version.version == 2
+            else None
+        )
+        commands = prepare_edited_dialogue(
+            project,
+            action.source_track_id,
+            fresh_agent_edit=bool(edit_reason),
+            use_recorded_speech=bool(
+                edit_reason
+                and explicit_source_range(edit_reason)
+                and "原文字幕" in edit_reason
+                and not any(
+                    term in edit_reason for term in ("片头", "标题", "改写字幕", "改成字幕")
+                )
+            ),
+        )
     if commands:
         version, _ = StateRepository(db).apply_commands(
             session_id=session_id,
             owner_id=owner_id,
-            base_version=request.base_version,
+            base_version=base_version,
             commands=commands,
             actor=owner_id,
-            reason="载入原片与识别字幕，用于 Agent 译制",
+            reason="准备用于 Agent 译制的视频和原文字幕",
         )
         project = EditingProjectV2.model_validate(version.document)
     metadata = project.metadata.get("localization", {})
@@ -1135,13 +1261,19 @@ def dispatch_editing_agent(
         )
     )
     job = enqueue_localization(
-        session_id, tool_request, db, owner_id, settings, automation=action.model_dump(mode="json")
+        session_id,
+        tool_request,
+        db,
+        owner_id,
+        settings,
+        automation=action.model_dump(mode="json"),
+        commit=commit,
     )
     return AgentDispatchResponse(
         action=action.action,
         message="已提交译制任务，将写入草稿版本；完成后请在译制面板试听、审校。",
         session=_editing_session_response(
-            session, version=version.version, document=version.document
+            db, session, version=version.version, document=version.document
         ),
         job=_job_response(job),
     )
@@ -1189,6 +1321,7 @@ def run_editing_agent(
         db.commit()
         db.refresh(session)
         return _editing_session_response(
+            db,
             session,
             version=result["persisted_version"],
             document=result["persisted_document"],
@@ -1207,12 +1340,48 @@ def run_editing_agent(
 
 @app.post("/api/v1/editing/sessions/{session_id}/agent/stream")
 def stream_editing_agent(
-    session_id: UUID, request: AgentEditRequest, db: Db, owner_id: Owner
+    session_id: UUID, request: StreamEditRequest, db: Db, owner_id: Owner
 ) -> StreamingResponse:
+    if request.after_edit:
+        _check_dubbing_support(request.after_edit)
     repository = StateRepository(db)
     session, current = repository.current(session_id, owner_id=owner_id)
     if request.base_version != current.version:
         raise PatchConflict(expected_version=request.base_version, current_version=current.version)
+    planning_document = current.document
+    plan_version = current.version
+    if (
+        request.after_edit
+        and request.after_edit.action in {"translate", "translate_and_dub"}
+        and explicit_source_range(request.instruction)
+        and any(
+            t["track_id"] == "localization-originals"
+            for t in current.document["timeline"]["tracks"]
+        )
+    ):
+        reasons = db.scalars(
+            select(StatePatch.reason)
+            .where(StatePatch.session_id == session_id)
+            .order_by(StatePatch.result_version)
+        ).all()
+        # Only a machine-built whole-source draft can be replanned from the upload.
+        # Keep hand edits, reviewed versions and other tracks on the normal revision path.
+        if (
+            reasons
+            and reasons[0]
+            in {
+                "载入原片与识别字幕，用于 Agent 译制",
+                "准备用于 Agent 译制的视频和原文字幕",
+            }
+            and all(reason.startswith("Apply localization job ") for reason in reasons[1:])
+        ):
+            upload = db.scalar(
+                select(StateVersion).where(
+                    StateVersion.session_id == session_id, StateVersion.version == 1
+                )
+            )
+            if upload and not upload.document["timeline"]["tracks"]:
+                planning_document, plan_version = upload.document, upload.version
     run = GraphRun(
         owner_id=owner_id,
         thread_id=f"edit-{session_id}",
@@ -1248,7 +1417,8 @@ def stream_editing_agent(
                         base_asset_id=str(session.asset_id) if session.asset_id else None
                     ),
                     top_k=request.top_k,
-                    current_document=current.document,
+                    current_document=planning_document,
+                    plan_version=plan_version,
                     base_version=current.version,
                     session_id=str(session_id),
                     owner_id=owner_id,
@@ -1274,7 +1444,27 @@ def stream_editing_agent(
                 emitted_nodes = len(trace)
             if final_state is None:
                 raise RuntimeError("agent graph returned no state")
-            run.state = _redact_graph_state(dict(final_state))
+            run_state = _redact_graph_state(dict(final_state))
+            if request.after_edit:
+                # The graph persists its version in a separate SQLAlchemy session.
+                db.refresh(session)
+                yield _sse(
+                    "editing_saved",
+                    {"graph_run_id": str(run.id), "message": "剪辑已保存，正在按新时间线提交译制"},
+                )
+                localization = _start_agent_localization(
+                    session_id,
+                    final_state["persisted_version"],
+                    request.after_edit,
+                    db,
+                    owner_id,
+                    require_edited_video=True,
+                    planned_from_upload=plan_version == 1,
+                    commit=False,
+                )
+                assert localization.job is not None
+                run_state["localization_job_id"] = str(localization.job.job_id)
+            run.state = run_state
             run.node_trace = final_state.get("node_trace", [])
             run.status = JobStatus.SUCCEEDED
             run.finished_at = utcnow()
@@ -1284,8 +1474,10 @@ def stream_editing_agent(
                 "completed",
                 {
                     "graph_run_id": str(run.id),
+                    "localization_job_id": run_state.get("localization_job_id"),
                     "message": "剪辑命令已通过 Domain Command CAS 原子写入",
                     "session": _editing_session_response(
+                        db,
                         session,
                         version=final_state["persisted_version"],
                         document=final_state["persisted_document"],
@@ -1296,18 +1488,22 @@ def stream_editing_agent(
         except Exception as exc:
             db.rollback()
             failed = db.get(GraphRun, run.id)
+            trace = failure_node_trace(exc)
             public_error = getattr(exc, "public_message", None) or sanitize_job_error(exc)
             if failed is not None:
-                failed.node_trace = failure_node_trace(exc) or failed.node_trace
+                failed.node_trace = trace or failed.node_trace
                 failed.status = JobStatus.FAILED
                 failed.error = public_error
                 failed.finished_at = utcnow()
                 db.commit()
+                public_error = _graph_failure_message(failed)
             yield _sse(
                 "failed",
                 {
                     "graph_run_id": str(run.id),
                     "message": public_error,
+                    "node": trace[-1].get("node_name") if trace else None,
+                    "status": "failed",
                     "code": getattr(exc, "error_code", "agent_failed"),
                     "details": getattr(exc, "details", {}),
                 },
@@ -1382,6 +1578,11 @@ def _sse(event: str, payload: dict[str, Any], event_id: int | None = None) -> st
 
 
 def _node_message(node: str, state: dict[str, Any]) -> str:
+    if state.get("spoken_edges") and node in {"plan_query", "retrieve_material"}:
+        return {
+            "plan_query": "按当前版本定位片头片尾台词",
+            "retrieve_material": "沿用现有镜头与原声时码",
+        }[node]
     messages = {
         "understand_requirement": "已解析发布目标、节奏与画幅",
         "plan_query": "已规划素材库多路召回策略",
@@ -1563,6 +1764,30 @@ def _slice_page(items: Sequence[Any], limit: int) -> tuple[list[Any], str | None
     return page, next_cursor
 
 
+def _graph_failure_message(run: GraphRun) -> str:
+    stages = {
+        "understand_requirement": "理解剪辑需求",
+        "plan_query": "规划素材检索",
+        "retrieve_material": "检索素材",
+        "generate_edit_plan": "生成剪辑计划",
+        "generate_subtitles": "生成字幕",
+        "validate_project": "校验时间线",
+        "persistence": "保存剪辑",
+    }
+    node = next(
+        (n.get("node_name") for n in reversed(run.node_trace) if n.get("status") == "failed"), None
+    )
+    stage = stages.get(str(node), "执行任务")
+    reason = run.error or ""
+    validation_headers = (
+        "validation error for EditingProjectV2",
+        "validation errors for EditingProjectV2",
+    )
+    if reason.endswith(validation_headers):
+        reason = "时间线未通过校验。"
+    return f"{stage}失败。{reason}"
+
+
 def _graph_run_response(run: GraphRun) -> GraphRunResponse:
     return GraphRunResponse(
         graph_run_id=run.id,
@@ -1571,7 +1796,7 @@ def _graph_run_response(run: GraphRun) -> GraphRunResponse:
         status=run.status.value,
         state=run.state,
         node_trace=run.node_trace,
-        error=run.error,
+        error=_graph_failure_message(run) if run.status == JobStatus.FAILED else run.error,
         created_at=run.created_at,
         finished_at=run.finished_at,
     )

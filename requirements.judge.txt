@@ -1,0 +1,9 @@
+openevals==0.2.5
+langchain-openai==1.8.5
+openai>=1,<3
+httpx==0.28.1
+python-dotenv==1.2.2
+pillow>=11,<13
+pydantic>=2.12,<3
+jsonschema>=4,<5
+pysubs2==1.8.0

@@ -78,3 +78,11 @@ def test_chat_translation_preserves_full_meaning_before_explicit_duration_feedba
     )
     assert "shorten" in calls[1]["system"].lower()
     assert json.loads(calls[1]["user"])["timing_feedback"]["natural_seconds"] == 4
+
+
+def test_initial_voiceover_translation_uses_the_available_speaking_time():
+    from camcat.localization.prompts import translation_instructions
+
+    prompt = translation_instructions("en", None, for_voiceover=True)
+    assert "window_seconds" in prompt
+    assert "complete meaning" in prompt

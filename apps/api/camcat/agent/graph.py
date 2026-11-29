@@ -78,6 +78,13 @@ from camcat.domain.project import (
 from camcat.domain.reducer import reduce_commands
 from camcat.domain.render_policy import RenderingPolicy
 from camcat.editing.captions import source_captions as _source_captions
+from camcat.editing.cutaway import (
+    DIALOGUE_CAPTIONS,
+    MIN_STOCK_SPEED,
+    cutaway_commands,
+    explicit_opening_subject,
+    validate_cutaway,
+)
 from camcat.editing.linked_audio import (
     linked_background_audio_commands,
     linked_source_audio_updates,
@@ -94,7 +101,9 @@ from camcat.editing.requirements import (
     explicit_music_policy,
     validate_delivery,
 )
+from camcat.editing.spoken_edges import quoted_edge_trim, spoken_edge_commands
 from camcat.retrieval.service import RetrievalService
+from camcat.services.cutaway import CutawayObservation, choose_illustration, observe_opening
 from camcat.services.narrative import NativeNarrativePlanner
 from camcat.services.providers import ProviderOutputError, QwenChatClient
 from camcat.services.telemetry import capture_provider_calls
@@ -121,6 +130,7 @@ class CamCatState(TypedDict, total=False):
     explicit_filters: dict[str, Any]
     top_k: int
     current_document: dict[str, Any]
+    plan_version: int
     base_version: int
     intent: dict[str, Any]
     filters: dict[str, Any]
@@ -137,6 +147,9 @@ class CamCatState(TypedDict, total=False):
     persisted_version: int
     persisted_document: dict[str, Any]
     planning_recovery: str | None
+    cutaway_evidence: dict[str, Any]
+    cutaway_stock_id: str
+    spoken_edges: tuple[str, str]
 
 
 class CamCatGraph:
@@ -196,6 +209,18 @@ class CamCatGraph:
         }
 
     def understand(self, state: CamCatState) -> dict[str, Any]:
+        if state.get("mode") == "edit" and state.get("current_document"):
+            edges = quoted_edge_trim(state.get("query_text", ""))
+            if edges:
+                return {
+                    "spoken_edges": edges,
+                    "intent": RequirementIntent(
+                        search_query="", operation_scope="structural"
+                    ).model_dump(mode="json"),
+                    "final_answer": "按当前草稿的原声定位两处台词。",
+                }
+        schema = RequirementIntent.model_json_schema()
+        schema["required"] = [*schema["required"], "opening_cutaway_subject"]
         result = self.llm.json_completion(
             system=(
                 "You are CamCat's requirement-understanding node. Return strict JSON with "
@@ -205,7 +230,10 @@ class CamCatGraph:
                 "and delivery_constraints. planning_mode is source_sequence only when the "
                 "requested edit solely selects/orders complete uploaded originals, without "
                 "additional effects, speed changes, new audio or text. For other editing "
-                "operations use commands. "
+                "operations use commands. opening_cutaway_subject identifies the person or object "
+                "shown at the start whose picture should be replaced with related B-roll until "
+                "the cut back. This edit may include a crop, aspect ratio and captions. Return "
+                "null for other edits, including additional effects or new cutaway music. "
                 "caption_language is null unless the user explicitly requests a target subtitle "
                 "language or supplies replacement caption words in that language. The language "
                 "of the editing instruction alone never requests caption translation. "
@@ -234,7 +262,7 @@ class CamCatGraph:
                 "User footage is always primary."
             ),
             user=state.get("query_text", "用参考图片寻找相似素材"),
-            response_schema=RequirementIntent.model_json_schema(),
+            response_schema=schema,
         )
         try:
             result = RequirementIntent.model_validate(result).model_dump(mode="json")
@@ -243,6 +271,10 @@ class CamCatGraph:
         project_payload = state.get("current_document")
         project = EditingProjectV2.model_validate(project_payload) if project_payload else None
         source_media = project.metadata.get("source_media", []) if project else []
+        if project and not result["opening_cutaway_subject"]:
+            result["opening_cutaway_subject"] = explicit_opening_subject(
+                state.get("query_text", "")
+            )
         first = source_media[0] if source_media else {}
         has_timeline = project is not None and any(
             track.segments for track in project.timeline.tracks
@@ -268,8 +300,48 @@ class CamCatGraph:
         }
 
     def plan_query(self, state: CamCatState) -> dict[str, Any]:
+        if state.get("spoken_edges"):
+            return {"route_sequence": []}
         intent = state["intent"]
         filters = dict(state.get("explicit_filters", {}))
+        subject = intent.get("opening_cutaway_subject")
+        if state.get("mode") == "edit" and subject and state.get("current_document"):
+            project = EditingProjectV2.model_validate(state["current_document"])
+            instruction = state.get("query_text", "")
+            crop = explicit_source_range(instruction)
+            sources = [s for s in project.sources if s.origin == "user_upload"]
+            if crop and len(sources) == 1 and not any(t.segments for t in project.timeline.tracks):
+                if self.narrative is None:
+                    raise AgentInputError("定位片头出镜需要视觉模型服务", code="cutaway_vision")
+                constraints = delivery_constraints(instruction, intent.get("delivery_constraints"))
+                evidence = observe_opening(
+                    self.narrative,
+                    sources[0],
+                    crop,
+                    subject,
+                    instruction,
+                    include_dialogue=constraints.subtitles == "allow",
+                    source_description=next(
+                        (
+                            (m.get("visual_semantics") or {}).get("description", "")
+                            for m in project.metadata.get("source_media", [])
+                            if m.get("media_id") == sources[0].source_id
+                        ),
+                        "",
+                    ),
+                )
+                return {
+                    "cutaway_evidence": evidence.model_dump(mode="json"),
+                    "intent": {**intent, "search_query": evidence.material_query},
+                    "filters": filters,
+                    "route_sequence": [
+                        "dense",
+                        "bm25",
+                        "scalar",
+                        "business_fusion",
+                        "qwen_vl_rerank",
+                    ],
+                }
         if intent.get("event_type"):
             filters.setdefault("event_type", str(intent["event_type"]))
         if isinstance(intent.get("tags"), list) and intent["tags"]:
@@ -280,6 +352,8 @@ class CamCatGraph:
         }
 
     def retrieve(self, state: CamCatState) -> dict[str, Any]:
+        if state.get("spoken_edges"):
+            return {"ranked_materials": [], "source_materials": []}
         query = str(state.get("intent", {}).get("search_query") or state.get("query_text") or "")
         originals_only = (
             state.get("mode") == "edit"
@@ -323,6 +397,14 @@ class CamCatGraph:
 
     def generate_commands(self, state: CamCatState) -> dict[str, Any]:
         project = EditingProjectV2.model_validate(state["current_document"])
+        if edges := state.get("spoken_edges"):
+            edge_commands = spoken_edge_commands(project, *edges)
+            revised = reduce_commands(project, edge_commands).project
+            return {
+                "domain_commands": [c.model_dump(mode="json") for c in edge_commands],
+                "simulated_document": revised.model_dump(mode="json", by_alias=True),
+                "final_answer": "已从当前版本剪去首尾台词，并同步调整画面、音轨和字幕。",
+            }
         candidates, registry = self._candidate_registry(state, project)
         intent = state["intent"]
         external_ratio_limit = float(intent.get("external_material_ratio_limit", 0.25))
@@ -357,6 +439,50 @@ class CamCatGraph:
             if initial_edit or requested_ratio
             else project.canvas
         )
+        if state.get("cutaway_evidence") and self.narrative is not None:
+            evidence = CutawayObservation.model_validate(state["cutaway_evidence"])
+            span = evidence.span
+            opening = span.cut_us - span.start_us
+            limit = explicit_external_ratio(state.get("query_text", ""), default=1)
+            if opening > limit * (span.end_us - span.start_us):
+                raise AgentInputError("整段替换会超过指定的外部素材占比", code="cutaway_budget")
+            eligible = [
+                c
+                for c in candidates
+                if c["origin"] == "licensed_library"
+                and c["media_type"] == "video"
+                and c["source_duration_us"] >= MIN_STOCK_SPEED * opening
+            ]
+            stock, reason = choose_illustration(
+                self.narrative, evidence, eligible, state.get("query_text", "")
+            )
+            edits: list[DomainEditCommand] = []
+            if canvas != project.canvas:
+                edits.append(UpdateCanvas(canvas=canvas))
+            if render_policy != current_policy:
+                edits.append(SetRenderPolicy(policy=render_policy))
+            edits.extend(
+                cutaway_commands(
+                    span, registry[stock["source_id"]], stock["source_duration_us"], reason=reason
+                )
+            )
+            if evidence.captions and requirements.subtitles != "forbid":
+                edits.append(
+                    AddTrack(
+                        track=TextTrack(
+                            track_id=DIALOGUE_CAPTIONS,
+                            name="原片解说字幕",
+                            segments=evidence.captions,
+                        )
+                    )
+                )
+            draft = reduce_commands(project, edits).project
+            return {
+                "domain_commands": [edit.model_dump(mode="json") for edit in edits],
+                "simulated_document": draft.model_dump(mode="json", by_alias=True),
+                "cutaway_stock_id": stock["source_id"],
+                "final_answer": f"资料画面覆盖片头 {opening / 1e6:g} 秒，切回原片并保留解说。",
+            }
         video_source_policy: dict[str, Any] = {
             "primary_source_ids": primary_source_ids,
             "external_material_ratio_limit": external_ratio_limit,
@@ -954,6 +1080,8 @@ class CamCatGraph:
         raise AssertionError("unreachable")
 
     def generate_subtitles(self, state: CamCatState) -> dict[str, Any]:
+        if state.get("spoken_edges"):
+            return {"final_answer": state["final_answer"]}
         original = EditingProjectV2.model_validate(state["current_document"])
         project = EditingProjectV2.model_validate(state["simulated_document"])
         commands = _parse_commands(state["domain_commands"])
@@ -967,6 +1095,10 @@ class CamCatGraph:
                 "final_answer": state.get("final_answer", "") + " 按要求保留无字幕时间线。",
             }
         text_tracks = [item for item in project.timeline.tracks if isinstance(item, TextTrack)]
+        if state.get("cutaway_evidence") and any(
+            t.track_id == DIALOGUE_CAPTIONS for t in text_tracks
+        ):
+            return {"final_answer": state.get("final_answer", "")}
         track = (
             text_tracks[0] if text_tracks else TextTrack(track_id="text-captions", name="Captions")
         )
@@ -1005,7 +1137,18 @@ class CamCatGraph:
                 continue
             if not text_tracks and not added:
                 commands.append(AddTrack(track=track))
-            commands.append(InsertSegment(track_id=track.track_id, segment=caption))
+            next_cue = min(
+                (item for item in existing.values() if item.start_us > caption.start_us),
+                key=lambda item: item.start_us,
+                default=None,
+            )
+            commands.append(
+                InsertSegment(
+                    track_id=track.track_id,
+                    segment=caption,
+                    before_segment_id=next_cue.segment_id if next_cue else None,
+                )
+            )
             existing[caption.segment_id] = caption
             added += 1
         reduced = reduce_commands(original, commands)
@@ -1029,6 +1172,9 @@ class CamCatGraph:
             state.get("query_text", ""), state.get("intent", {}).get("delivery_constraints")
         )
         primary = {s.source_id for s in reduced.project.sources if s.origin == "user_upload"}
+        if state.get("cutaway_evidence"):
+            evidence = CutawayObservation.model_validate(state["cutaway_evidence"])
+            validate_cutaway(reduced.project, evidence.span, state["cutaway_stock_id"])
         validate_delivery(reduced.project, requirements, durations, primary)
         TimelineCompilerV2.validate_source_ranges(reduced.project, durations)
         return {"simulated_document": reduced.project.model_dump(mode="json", by_alias=True)}
@@ -1036,12 +1182,14 @@ class CamCatGraph:
     def persist(self, state: CamCatState) -> dict[str, Any]:
         if state.get("mode") != "edit":
             return {}
+        plan_version = state.get("plan_version", state["base_version"])
         version, document = self.persistence.persist(
             session_id=state["session_id"],
             owner_id=state["owner_id"],
             base_version=int(state["base_version"]),
             commands=_parse_commands(state["domain_commands"]),
             reason=state.get("persistence_reason") or state.get("query_text", "agent edit"),
+            **({"plan_version": plan_version} if plan_version != state["base_version"] else {}),
         )
         return {"persisted_version": version, "persisted_document": document}
 

@@ -59,6 +59,7 @@ class TranslationService:
         language: str,
         glossary: dict[str, str],
         timing_feedback: dict[str, Any] | None = None,
+        for_voiceover: bool = False,
     ) -> list[LocalizationCue]:
         payload = {
             "target_language": language,
@@ -89,7 +90,9 @@ class TranslationService:
             )
         else:
             response = self.client.json_completion(
-                system=translation_instructions(language, timing_feedback),
+                system=translation_instructions(
+                    language, timing_feedback, for_voiceover=for_voiceover
+                ),
                 user=user,
                 response_schema=translation_response_schema(cues),
                 temperature=0,
@@ -254,7 +257,11 @@ class LocalizationService:
         }
         if job.kind == JobKind.TRANSLATE_SUBTITLES:
             cues = TranslationService(self.settings, correlation_id=str(job.id)).translate(
-                cues, language=language, glossary=dict(job.payload.get("glossary", {}))
+                cues,
+                language=language,
+                glossary=dict(job.payload.get("glossary", {})),
+                for_voiceover=(job.payload.get("agent_action") or {}).get("action")
+                == "translate_and_dub",
             )
             jobs.update_progress(job, 0.8)
         else:

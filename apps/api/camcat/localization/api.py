@@ -86,7 +86,7 @@ def create_localization_router(
                 )
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
-        return session_response(session, version=version.version, document=version.document)
+        return session_response(db, session, version=version.version, document=version.document)
 
     @router.get("/{session_id}/localization", response_model=LocalizationContext)
     def context(
@@ -228,7 +228,7 @@ def create_localization_router(
         owner_id: str = Depends(owner_dependency),
     ) -> EditingSessionResponse:
         session, after = apply_localization(session_id, job_id, request, db, owner_id, settings)
-        return session_response(session, version=after.version, document=after.document)
+        return session_response(db, session, version=after.version, document=after.document)
 
     @router.post("/{session_id}/localization/review", response_model=EditingSessionResponse)
     def confirm_review(
@@ -247,7 +247,7 @@ def create_localization_router(
             "ready",
             "rendering",
         }:
-            return session_response(session, version=version.version, document=version.document)
+            return session_response(db, session, version=version.version, document=version.document)
         try:
             metadata = approval_metadata(
                 project, version=version.version, reviewer=owner_id, at=utcnow().isoformat()
@@ -262,7 +262,7 @@ def create_localization_router(
             )
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
-        return session_response(session, version=after.version, document=after.document)
+        return session_response(db, session, version=after.version, document=after.document)
 
     @router.get("/{session_id}/localization/delivery/{job_id}", response_class=DeliveryFileResponse)
     def download_delivery(

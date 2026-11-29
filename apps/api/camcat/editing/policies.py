@@ -98,13 +98,29 @@ def explicit_source_range(instruction: str) -> tuple[int, int] | None:
         if not matches:
             continue
         match = _SOURCE_RANGE.search(clause)
+        span = match or matches[0]
+        direct_take = bool(
+            re.fullmatch(
+                r"(?:(?:请|先|再|只|直接|帮我)\s*)*取\s*(?:从\s*)?", clause[: span.start()]
+            )
+            and re.fullmatch(r"\s*(?:的?\s*(?:画面|片段|镜头|视频))?\s*", clause[span.end() :])
+        )
+        # A standalone imperative ("截取第 3 秒到第 20 秒") addresses the
+        # footage; a named timeline, subtitle or quoted range is a different edit.
+        if match is None and (
+            direct_take
+            or re.fullmatch(
+                r"(?:请|先)?\s*(?:截取|剪取|裁剪)\s*(?:从)?\s*", clause[: matches[0].start()]
+            )
+        ):
+            match = matches[0]
         inherited_crop = corrected and bool(requests)
         if match is None and inherited_crop:
             match = matches[0]
         if match is None:
             continue
         prefix = clause[: match.start()]
-        if not inherited_crop and not re.search(
+        if not (inherited_crop or direct_take) and not re.search(
             r"裁剪|截取|剪取|保留|\b(?:trim|crop|keep)\b", prefix, re.IGNORECASE
         ):
             continue
@@ -142,14 +158,14 @@ def prepare_source_candidates(candidates: Iterable[dict[str, Any]]) -> list[dict
     return [item for index, item in enumerate(items) if index in selected]
 
 
-def explicit_external_ratio(instruction: str) -> float:
+def explicit_external_ratio(instruction: str, *, default: float = 0.25) -> float:
     normalized = instruction.lower()
     match = re.search(r"(?:外部|素材库|stock)[^%\d]{0,12}(\d{1,2})\s*%", normalized)
     if match:
         return min(0.75, max(0.0, int(match.group(1)) / 100))
     if re.search(r"全部使用外部|主要使用素材库|stock[- ]?only", normalized):
         return 0.75
-    return 0.25
+    return default
 
 
 def _ratio_value(ratio: str) -> float:

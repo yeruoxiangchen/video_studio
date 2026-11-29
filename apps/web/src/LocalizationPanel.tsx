@@ -3,6 +3,8 @@ import type {
   createCamCatApiClient, DomainEditCommand, EditingSessionResponse, JobResponse, LocalizationContext,
 } from "./camcatApi";
 import type { LocalizationCue } from "./generated/api";
+import {previewMedia} from "./previewMedia";
+import {originalRanges, useOriginalAudioReview, type OriginalClip} from "./originalAudioReview";
 
 type DraftRow = { text?: string; start?: string; end?: string };
 type Draft = { base: number; rows: Record<string, DraftRow> };
@@ -10,6 +12,7 @@ type AudioPreview = { cue_id: string; audio_url: string; speed: number; padding_
 type Result = { cues?: LocalizationCue[]; audio?: AudioPreview[]; source_version?: number;
   applied_version?: number; subtitle_download_url?: string; cache_hits?: number };
 type Props = { api: ReturnType<typeof createCamCatApiClient>; session: EditingSessionResponse;
+  originalClips: OriginalClip[];
   onChanged: () => Promise<void>; onRenderReady?: (job: JobResponse) => void; disabled?: boolean };
 
 const control = "rounded-lg border border-[#30353a] bg-[#111315] px-2 py-1.5 text-xs text-[#e8edf1] disabled:opacity-40";
@@ -20,7 +23,7 @@ const message = (error: unknown) => error instanceof Error ? error.message : "�
 const deliveryLabels: Record<string, string> = {needs_translation: "校对原文并翻译", needs_dubbing: "试听并应用配音",
   needs_review: "确认交付审校", ready_to_render: "生成交付视频", rendering: "正在导出", ready: "可下载交付包", failed: "导出需要重试"};
 
-export default function LocalizationPanel({ api, session, onChanged, onRenderReady, disabled }: Props) {
+export default function LocalizationPanel({ api, session, originalClips, onChanged, onRenderReady, disabled }: Props) {
   const sessionId = session.editing_session_id;
   const storageKey = `camcat:localization:${sessionId}`;
   const [context, setContext] = useState<LocalizationContext>();
@@ -44,6 +47,15 @@ export default function LocalizationPanel({ api, session, onChanged, onRenderRea
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const original = useOriginalAudioReview(`${sessionId}/${session.state_version}/${sourceTrack}/${editMode}/${selected}`);
+
+  function originalButton(id: string, label: string, start: number, end: number) {
+    const ranges = originalRanges(originalClips, start, end);
+    if (!ranges.length) return <span className="text-[#89939b]">此时段没有可试听的原片音轨</span>;
+    const playing = original.active === id;
+    return <button type="button" className={control} aria-label={label} aria-pressed={playing}
+      onClick={() => original.toggle(id, ranges)}>{playing ? "■ 停止原声" : "▶ 听原声"}</button>;
+  }
 
   useEffect(() => { try { sessionStorage.setItem(storageKey, JSON.stringify(draft)); } catch { /* Keep in-memory draft. */ } }, [draft, storageKey]);
   const reload = useCallback(async (rebase = false) => {
@@ -168,6 +180,8 @@ export default function LocalizationPanel({ api, session, onChanged, onRenderRea
   }
 
   return <section aria-label="译制工作区" className="max-h-[380px] space-y-3 overflow-y-auto px-4 py-3 text-xs text-[#a7b0ba]">
+    <div hidden ref={original.host} />
+    {original.error && <p role="alert" className="text-amber-200">{original.error}</p>}
     <div className="flex flex-wrap items-center gap-2">
       <span className="text-white">字幕与配音 · v{context?.base_version ?? session.state_version}</span>
       <select aria-label="翻译原文字幕轨" className={control} value={sourceTrack} disabled={locked || dirty} onChange={e => setSourceTrack(e.target.value)}>
@@ -201,7 +215,8 @@ export default function LocalizationPanel({ api, session, onChanged, onRenderRea
           await api.prepareLocalizationSource(sessionId, session.state_version); await onChanged(); await reload();
         })}>载入原片与识别字幕</button></div>}
       {cues.map((cue, index) => <div key={cue.cue_id} className="grid gap-2 rounded-lg border border-[#25282b] bg-[#101213] p-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_140px]">
-        <div><span className="text-[#68727c]">{index + 1} · 原文</span><p className="mt-1 whitespace-pre-wrap text-[#b8c0c9]">{cue.source_text}</p></div>
+        <div><span className="text-[#68727c]">{index + 1} · 原文</span><p className="my-1 whitespace-pre-wrap text-[#b8c0c9]">{cue.source_text}</p>
+          {originalButton("edit-" + cue.cue_id, `试听第 ${index + 1} 句原声`, Number(row(cue).start), Number(row(cue).end))}</div>
         <label className="space-y-1"><span>{editMode === "source" ? "当前原文" : "当前字幕"}</span><textarea aria-label={editMode === "source" ? `原文字幕 ${index + 1} 文本` : `字幕 ${index + 1} 文本`} rows={2} className={`${control} w-full`} value={row(cue).text} onChange={e => edit(cue.cue_id, "text", e.target.value)} /></label>
         <div className="space-y-1"><label className="flex items-center justify-between gap-1">起点秒<input aria-label={`字幕 ${index + 1} 起点秒`} type="number" min="0" step="0.001" className={`${control} w-20`} value={row(cue).start} onChange={e => edit(cue.cue_id, "start", e.target.value)} /></label>
           <label className="flex items-center justify-between gap-1">终点秒<input aria-label={`字幕 ${index + 1} 终点秒`} type="number" min="0" step="0.001" className={`${control} w-20`} value={row(cue).end} onChange={e => edit(cue.cue_id, "end", e.target.value)} /></label></div>
@@ -229,7 +244,21 @@ export default function LocalizationPanel({ api, session, onChanged, onRenderRea
         {result.subtitle_download_url && <a className="text-sky-300 underline" href={result.subtitle_download_url} download>下载 SRT</a>}
         {result.cache_hits !== undefined && <span>复用 {result.cache_hits} 句音频</span>}
       </div>
-      {result.cues.map((cue, i) => { const audio = audioById.get(cue.cue_id); return <div key={cue.cue_id} className="border-t border-[#25282b] pt-2"><p>{i + 1}. {cue.text}</p>{audio && <div className="mt-1 flex flex-wrap items-center gap-2"><audio aria-label={`配音 ${i + 1} 试听`} controls preload="none" src={audio.audio_url} className="h-8 max-w-full" /><span>{audio.speed.toFixed(2)}× · 补齐 {audio.padding_seconds.toFixed(2)} 秒</span></div>}</div>; })}
+      {result.cues.map((cue, i) => {
+        const audio = audioById.get(cue.cue_id);
+        return <div key={cue.cue_id} className="border-t border-[#25282b] pt-2">
+          <p>{i + 1}. {cue.text}</p>
+          {audio && <div className="mt-1 flex flex-wrap items-center gap-2">
+            {(result.source_version === session.state_version || result.applied_version === session.state_version) &&
+              originalButton("result-" + cue.cue_id, `对照第 ${i + 1} 句原声`, cue.start_us / 1e6, (cue.start_us + cue.duration_us) / 1e6)}
+            <span>译文配音</span>
+            <audio aria-label={`配音 ${i + 1} 试听`} controls preload="metadata" src={previewMedia(audio.audio_url)}
+              onError={() => setError(`第 ${i + 1} 句音频加载失败，请点击“刷新任务”重新获取试听地址。`)}
+              className="h-8 max-w-full" />
+            <span>{audio.speed.toFixed(2)}× · 补齐 {audio.padding_seconds.toFixed(2)} 秒</span>
+          </div>}
+        </div>;
+      })}
     </div>}
     {delivery && <section aria-label="英文视频交付" className="space-y-2 rounded-lg border border-[#30353a] p-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-white">交付 · {deliveryLabels[delivery.state]}</span>
@@ -252,7 +281,7 @@ export default function LocalizationPanel({ api, session, onChanged, onRenderRea
         })}>下载交付包</button>
         {delivery.state === "rendering" && <span role="status">导出 {Math.round((delivery.render_job?.progress ?? 0) * 100)}%</span>}
       </div>
-      {delivery.state === "ready" && typeof deliveredVideo === "string" && <video aria-label="交付成片预览" className="max-h-48 w-full rounded-lg bg-black" controls preload="metadata" src={deliveredVideo} />}
+      {delivery.state === "ready" && typeof deliveredVideo === "string" && <video aria-label="交付成片预览" className="max-h-48 w-full rounded-lg bg-black" controls preload="metadata" src={previewMedia(deliveredVideo)} />}
     </section>}
   </section>;
 }

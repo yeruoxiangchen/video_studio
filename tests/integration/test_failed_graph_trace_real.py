@@ -1,5 +1,6 @@
 """Real API/provider budget rejection preserves the saved version and failed-node evidence."""
 
+import json
 import os
 from uuid import uuid4
 
@@ -60,6 +61,24 @@ def test_real_context_rejection_keeps_the_version_and_persists_the_failed_node()
         assert len(trace["provider_calls"]) == 1
         assert trace["provider_calls"][0]["error_code"] == "context_budget_exceeded"
         assert trace["provider_calls"][0]["status_code"] == 422
+
+
+def test_replay_of_a_saved_failed_stage_keeps_its_status_and_reason():
+    run_id = os.environ.get("CAMCAT_TEST_FAILED_GRAPH_RUN")
+    if not run_id:
+        pytest.skip("requires a retained failed graph run")
+    base = os.environ.get("CAMCAT_TEST_API_URL", "http://127.0.0.1:18960")
+    with httpx.Client(base_url=base, timeout=10, trust_env=False) as client:
+        run = client.get(f"/api/v1/graph-runs/{run_id}")
+        run.raise_for_status()
+        replay = client.get(f"/api/v1/graph-runs/{run_id}/events")
+        replay.raise_for_status()
+    packets = [
+        json.loads(line[6:]) for line in replay.text.splitlines() if line.startswith("data: ")
+    ]
+    failed_node = next(p for p in packets if p.get("node") and p["status"] == "failed")
+    assert "失败" in failed_node["message"]
+    assert packets[-1]["message"] == run.json()["error"] == failed_node["message"]
 
 
 def test_real_edit_without_original_reports_an_actionable_error():

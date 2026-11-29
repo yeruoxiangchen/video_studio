@@ -645,6 +645,33 @@ def test_initial_mixed_plan_over_library_ratio_repairs_with_uploaded_source_sele
     assert state == before
 
 
+def test_source_captions_from_overlapping_analysis_windows_are_inserted_in_time_order() -> None:
+    graph = CamCatGraph(llm=CommandLlm(), retrieval=object())  # type: ignore[arg-type]
+    state = _planning_state()
+    state["current_document"]["metadata"]["source_segments"] = [
+        {
+            "media_id": "source-1",
+            "start_time": 0.6,
+            "transcript_cues": [{"start": 0, "end": 0.3, "text": "后半句"}],
+        },
+        {
+            "media_id": "source-1",
+            "start_time": 0,
+            "transcript_cues": [
+                {"start": 0.1, "end": 0.5, "text": "前半句"},
+                {"start": 0.6, "end": 0.95, "text": "后半句重复识别"},
+            ],
+        },
+    ]
+    final = graph.generate_subtitles(CamCatState(**state, **graph.generate_commands(state)))
+    tracks = final["simulated_document"]["timeline"]["tracks"]
+    track = next(t for t in tracks if t["type"] == "text")
+    assert [(c["start_us"], c["text"]) for c in track["segments"]] == [
+        (100_000, "前半句"),
+        (600_000, "后半句"),
+    ]
+
+
 @pytest.mark.parametrize("trimmed", [False, True])
 def test_followup_keeps_edited_caption_text_and_aligns_it_to_the_source_cut(trimmed: bool) -> None:
     graph = CamCatGraph(llm=CommandLlm(), retrieval=object())  # type: ignore[arg-type]

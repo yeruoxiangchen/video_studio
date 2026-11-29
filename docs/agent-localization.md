@@ -13,7 +13,13 @@
 
 ## 工具与持久化
 
-`POST /api/v1/editing/sessions/{id}/agent/dispatch` 接收现有 `AgentEditRequest`。普通剪辑快速返回 `action=edit`，由原有剪辑流处理；包含译制意图的请求使用真实本地 Qwen 结构化解析，返回 `translate`、`dub`、`translate_and_dub` 或 `clarify`。返回 `session` 和已入队的真实 `job`，不等待生成完成。
+`POST /api/v1/editing/sessions/{id}/agent/dispatch` 接收现有 `AgentEditRequest`。普通剪辑返回 `action=edit`，进入剪辑流。对于明示了目标语言的“把原文字幕翻译成英文并配音替换原声”，直接解析语言和配音参数，并保留前面明确的原片裁剪指令。其他译制表述由本地 Qwen 结构化解析，选择 `translate`、`dub`、`translate_and_dub` 或 `clarify`。单独提交译制时，接口返回会话与已入队的任务。
+
+复合请求同时识别剪辑约束和译制参数。调度接口返回 `action=edit`、剪辑专用的 `edit_instruction` 和有类型的 `after_edit`。网页把它们提交给原剪辑进度流。服务端仅在新剪辑版本保存成功后按该版本提交译制，并在 Graph Run 里保存译制任务编号供断流恢复。剪辑冲突或失败时停止后续译制。
+
+例如，在「剪辑需求」里一次发送「仅使用我上传的地球科普原片，截取第 3 秒到第 20 秒，剪成 17 秒的 16:9 横屏短片把原文字幕翻译成英文并配音替换原声」，后台按 17 秒的新时间线生成字幕和配音。也可以先提交剪辑，完成后再发送「把当前原文字幕翻译成英文并配音，替换原声」。
+
+同一镜头内，自动识别切碎的语句会先拼合，配音可以借用下一句前的静音，最迟到镜头末尾。人工修改过的字幕沿用已保存的文字和时间。若已有整段原片的自动译制草稿，再指定源片区间并要求重新翻译，会从上传版本重新规划，把重剪结果写成一个新版本，原草稿仍可从历史版本查看。
 
 用户疑问、否定或目标语言不明确时应解释或澄清；模型只能选择有类型和边界的工具参数，不能输出任意领域命令、审校确认或渲染指令。实际请求仍经过语言/音色、字幕、所有者、会话有效期和版本校验。
 
@@ -47,6 +53,7 @@ export CAMCAT_AGENT_DEMO_VIDEO=/data/zjr/camcat_studio/demos/user_trial_20261115
 # 可选：使用自撰脚本进行原文人工校订，未替换任何模型输出。
 export CAMCAT_AGENT_DEMO_REFERENCE=/data/zjr/camcat_studio/demos/user_trial_20261115/reference_zh.txt
 bash scripts/studio.sh browser e2e/agent-localization.spec.ts
+bash scripts/studio.sh browser e2e/compound-edit-localization.spec.ts
 ```
 
 API 集成包括普通剪辑分流、不支持的配音语言、连续任务、应用幂等、人工版本冲突及审校门槛。输入中的语句时间窗可人工调整；模型输出来自真实服务。浏览器覆盖原片上传、直接面板入口、文本译制、试听、确认、FFmpeg 导出、真实播放和 ZIP 下载。

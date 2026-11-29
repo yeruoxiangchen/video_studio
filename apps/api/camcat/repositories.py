@@ -215,6 +215,7 @@ class StateRepository:
         commands: list[DomainEditCommand],
         actor: str,
         reason: str,
+        plan_version: int | None = None,
     ) -> tuple[VersionedState, PatchAudit]:
         _, before = self.current(session_id, owner_id=owner_id)
         if base_version != before.version:
@@ -223,12 +224,31 @@ class StateRepository:
                 current_version=before.version,
                 current_patch=self._latest_patch_metadata(session_id),
             )
-        reduction = reduce_commands(EditingProjectV2.model_validate(before.document), commands)
+        planning_document = before.document
+        if plan_version is not None and plan_version != base_version:
+            planned = self.db.scalar(
+                select(StateVersion).where(
+                    StateVersion.session_id == session_id, StateVersion.version == plan_version
+                )
+            )
+            if planned is None:
+                raise LookupError("planning version not found")
+            planning_document = planned.document
+        reduction = reduce_commands(EditingProjectV2.model_validate(planning_document), commands)
+        operations = reduction.operations
+        if plan_version is not None and plan_version != base_version:
+            # Commit the re-cut and removal of outdated derived tracks as a single version.
+            document = reduction.project.model_dump(mode="json", by_alias=True)
+            operations = [
+                {"op": "replace", "path": f"/{key}", "value": value}
+                for key, value in document.items()
+                if before.document.get(key) != value
+            ]
         return self._apply_internal(
             session_id=session_id,
             owner_id=owner_id,
             base_version=base_version,
-            operations=reduction.operations,
+            operations=operations,
             actor=actor,
             reason=reason,
         )

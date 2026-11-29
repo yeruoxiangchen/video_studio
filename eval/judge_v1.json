@@ -1,0 +1,23 @@
+{
+  "protocol": "camcat-judge-v1-20261123",
+  "editing_run": "editing_repair/20261115T055239Z-896011",
+  "localization_run": "localization_public/20261115T055241Z-896376",
+  "retrieval_run": "retrieval/20261113T044514Z-3744082",
+  "retrieval_rank": 1,
+  "frames_per_video": 12,
+  "repurpose": {
+    "source_revision": "b2764ed4b2a4b5a1737026b63887b50bba62f793",
+    "dataset": "ameddserM/agentic_vbench_video_repurpose",
+    "dataset_revision": "28d7f7cc182dffc25195d44fb459d332e40f61ad",
+    "selection": "Three smallest MP4 source files by byte size at frozen dataset revision, before any generation or scores. Cost-bounded development examples.",
+    "tasks": [
+      {"id": "music-bts-butter-highlight-teaser", "file": "music_bts_butter_highlight_teaser.mp4", "bytes": 7621280, "sha256": "70264b4e6cba6382a8c6d59b584317e105eecdf4fcfcd630b42f3da156ba9650", "duration": 32.0, "width": 1920, "height": 1080},
+      {"id": "talk-greta-un-climate-2019", "file": "talk_greta_un_climate_2019.mp4", "bytes": 8835660, "sha256": "b919db8d93c309c5d089e50662d1d616eecd220572ee0b8bac7a988dfc2e68a9", "duration": 146.0, "width": 1920, "height": 1080},
+      {"id": "silent-piper", "file": "silent_piper.mp4", "bytes": 13904434, "sha256": "f7a6cc4bdd94313fca390ff1e852694b48c648b175bcab23732f687ace2cdbed", "duration": 60.0, "width": 1920, "height": 1080}
+    ]
+  },
+  "visual_judge": {"model": "Qwen/Qwen3.6-27B", "revision": "82d411acf4a06cfb8d9b073a5211bf410bfc29bf", "base_url": "http://127.0.0.1:18974/v1"},
+  "producer": {"model": "Qwen/Qwen3.5-9B", "revision": "c202236235762e1c871ad0ccb60c8ee5ba337b9a", "base_url": "http://127.0.0.1:18972/v1"},
+  "audio_judge": {"repository": "Qwen/Qwen2-Audio-7B-Instruct", "revision": "0a095220c30b7b31434169c3086508ef3ea5bf0a"},
+  "scope": "Offline supplemental model judgement on saved artifacts and three local Repurpose examples; original objective benchmark metrics preserved. Local Repurpose scores are adapted, not official Gemini/Opus reward."
+}

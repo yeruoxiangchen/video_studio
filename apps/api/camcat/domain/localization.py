@@ -26,6 +26,8 @@ def hidden_duplicate_caption_ids(project: EditingProjectV2) -> set[str]:
     target = tracks.get(target_id)
     if not isinstance(source, TextTrack) or not isinstance(target, TextTrack) or source is target:
         return set()
+    if metadata.get("subtitle_mode") == "translated" and target.segments:
+        return {original.segment_id for original in source.segments}
     return {
         original.segment_id
         for original in source.segments

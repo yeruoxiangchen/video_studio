@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import CamCatWorkspacePage, { type ProductPage } from "./CamCatWorkspacePage";
+import {previewMedia, selectPrimaryVideoSegments, selectSourceMedia, sessionSourceUrl} from "./src/previewMedia";
 import {
   createCamCatApiClient,
   type EditingSessionResponse,
@@ -21,10 +22,6 @@ import {
 } from "./src/camcatApi";
 
 type OpenWorkspace = { project: ProjectResponse; session?: EditingSessionResponse; page?: ProductPage };
-
-function sourceMedia(session?: EditingSessionResponse): Array<{ playback_url?: string }> {
-  return (session?.state.metadata?.source_media ?? []) as Array<{ playback_url?: string }>;
-}
 
 function videoSegmentCount(session?: EditingSessionResponse): number {
   const tracks = (session?.state.timeline?.tracks ?? []) as Array<{ type?: string; segments?: unknown[] }>;
@@ -78,7 +75,7 @@ export default function CamCatApp() {
   }
 
   function openProductPage(page: ProductPage) {
-    const project = projects.find((candidate) => candidate.sessions.some((session) => sourceMedia(session).length > 0)) ?? projects[0];
+    const project = projects.find((candidate) => candidate.sessions.some((session) => selectSourceMedia(session).length > 0)) ?? projects[0];
     if (!project) return;
     const session = [...project.sessions].sort((a, b) => Date.parse(b.updated_at ?? "") - Date.parse(a.updated_at ?? ""))[0];
     setOpenWorkspace({ project, session, page });
@@ -187,14 +184,17 @@ function ProjectCard({ project, index, onOpen, onDeleteSession }: { project: Pro
   const [expanded, setExpanded] = useState(false);
   const latest = [...project.sessions].sort((a, b) => Date.parse(b.updated_at ?? "") - Date.parse(a.updated_at ?? ""))[0];
   const clipCount = videoSegmentCount(latest);
-  const previewUrl = sourceMedia(latest)[0]?.playback_url;
+  const opening = selectPrimaryVideoSegments(latest)[0];
+  const previewUrl = previewMedia(opening ? sessionSourceUrl(latest, opening.source_id) : selectSourceMedia(latest)[0]?.playback_url);
   const gradient = ["from-[#1d2730] via-[#101d22] to-[#171416]", "from-[#1a2631] via-[#10151d] to-[#172018]", "from-[#241c2b] via-[#14151c] to-[#111e22]"][index % 3];
   return (
     <article className="overflow-hidden rounded-[18px] border border-[#262b2f] bg-[linear-gradient(105deg,rgba(24,26,28,0.96),rgba(12,13,14,0.96))] shadow-[0_18px_50px_rgba(0,0,0,0.24)]">
       <div className="grid min-h-[142px] grid-cols-[112px_minmax(0,1fr)_36px] items-center gap-4 px-4 py-4 lg:grid-cols-[156px_minmax(0,1fr)_220px_40px] lg:gap-7 lg:px-5 lg:py-5">
         <button type="button" onClick={() => onOpen(project, latest)} className={`relative grid h-[96px] w-[112px] place-items-center overflow-hidden rounded-[14px] border border-white/10 bg-gradient-to-br lg:h-[120px] lg:w-[156px] ${gradient}`} aria-label={`打开项目 ${project.name}`}>
           {previewUrl ? (
-            <video src={previewUrl} muted playsInline preload="metadata" aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full object-cover" />
+            <video src={previewUrl} muted playsInline preload="metadata" aria-hidden="true" onLoadedMetadata={event => {
+              if (opening) event.currentTarget.currentTime = opening.source_start_us / 1_000_000;
+            }} className="pointer-events-none absolute inset-0 h-full w-full object-cover" />
           ) : (
             <CamCatMark className="h-11 w-11 text-white/70" />
           )}
