@@ -1,6 +1,20 @@
 # 剪辑工作台演示
 
-这里展示自然语言剪辑、多轮修改、版本回滚和视频译制。录屏来自实际网站操作，成片由工作台调用本地模型与 FFmpeg 导出。
+## 操作录屏
+
+同一次对话里，先要求工作台截取中文报道、替换记者出镜的画面并译成英文，再按原话剪掉首尾两句。录屏中可以听到原声和英文配音。
+
+**01:36** 提交剪辑与译制要求　·　**02:44** 试听英文配音　·　**03:35** 查看第二版时间线　·　**04:48** 渲染完成
+
+https://github.com/user-attachments/assets/135bd2cd-2683-401c-9f84-67027e597da0
+
+## 中文原片
+
+这段 37 秒的天问一号发射前报道保留了现场中文解说，可与[英文成片](../../README.md#天问一号英文成片)对照观看。
+
+https://github.com/user-attachments/assets/4ed456b2-7894-4693-940e-c007f0a46938
+
+## 更多演示
 
 | 演示 | 内容 |
 | --- | --- |
@@ -37,7 +51,7 @@ python scripts/package_editing_demo.py \
   --output /data/zjr/camcat_studio/demos/editing-demo
 ```
 
-原片只在本机数据目录保留，仓库提供派生录屏与成片。
+地球科普原片保存在本机数据目录，对应的操作录屏和两版成片可从上表观看。
 剪辑文件摘要、时间线版本和实测耗时见 [editing-manifest.json](editing-manifest.json)。
 
 ## 复现译制演示
@@ -52,9 +66,11 @@ python scripts/package_editing_demo.py \
 
 ## 来源
 
+- 天问一号报道节选自中国新闻网／中新社《小新的Vlog：火星探测器发射在即 记者揭三大看点》，记者郭超凯、徐朋朋。中文原片取自原报道的 00:34.3–01:10.9，英文短片使用其中的解说和画面并配译。[原报道](https://www.chinanews.com/sh/shipin/cns/2020/07-22/news863089.shtml) · [授权版本](https://commons.wikimedia.org/w/index.php?oldid=761637282) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
+- 英文成片片头的火星自转画面节选自 *Rotating Mars*，署名 NASA, ESA, and STScI。[素材页](https://esahubble.org/videos/heic1814e/) · [使用条款](https://esahubble.org/copyright/)
 - 地球画面：[NASA — Seeing Earth as Only NASA Can](https://svs.gsfc.nasa.gov/14831/)，Credit: NASA；源视频的 Universal Production Music 音轨已移除。
 - 面板演示背景：[MDN flower.webm](https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.webm)，[上游 CC0 许可](https://github.com/mdn/interactive-examples/blob/13024db581b08fae11a0ca229497198b9b0534e7/LICENSE)；用于识别链路的短语音来自 [FLEURS](https://huggingface.co/datasets/google/fleurs)，CC BY 4.0。
 - 英文音轨：本地 Piper `en_US-lessac-medium`，权重版本及 [MODEL_CARD](https://huggingface.co/rhasspy/piper-voices/blob/b145f2ac26522d6a2ccde0164b7b0e48b1e3199c/en/en_US/lessac/medium/MODEL_CARD) 与数据许可链接保留在部署记录。中文合成输入仅用于本地流程验证，公开文件为操作录屏和英文成片。
-- 操作录屏：Playwright 对真实 Compose 网站录制；剪短等待和格式转换使用 FFmpeg。没有替换模型输出、伪造成功响应或合成界面。
+- 录制方式：天问一号演示录自实际工作台操作。地球科普演示由 Playwright 操作 Compose 网站录制，使用 FFmpeg 剪短等待并转码。
 
 文件摘要、实际时长及此次验收范围见 [manifest.json](manifest.json)。源码使用 MIT 许可，第三方媒体及音色适用各自条款。

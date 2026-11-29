@@ -1,16 +1,14 @@
 # 剪辑工作台
 
-[简历固定版本](https://github.com/yeruoxiangchen/video_studio/tree/resume-20261116) · [最新代码](https://github.com/yeruoxiangchen/video_studio/tree/main) · [版本与评测记录](docs/versions.md) · [操作演示](docs/demos/README.md)
+用文字剪辑视频、替换镜头，把解说译成英文字幕和配音。在同一条时间线上可以继续改稿、逐句试听和导出成片。
 
-用文字完成视频剪辑，再把同一条时间线译制成英文视频。支持直接打开「译制」面板，也支持向 Agent 发送翻译、配音指令。
+## 天问一号英文成片
 
-## 剪辑与译制演示
+将记者出镜的片头换成火星资料画面，再切回报道原片。第二轮剪掉首尾不完整的解说，留下约 13 秒的英文短片。
 
-| 用文字剪辑和修改 | 翻译、配音与字幕合成 |
-| --- | --- |
-| [![剪辑工作区显示地球科普视频、时间线和修改指令](docs/demos/editing-workspace.png)](docs/demos/04-editing-workflow.mp4) | [![译制工作区显示原片字幕、译文和配音时间线](docs/demos/workstation.png)](docs/demos/01-agent-workflow.mp4) |
-| [观看剪辑过程](docs/demos/04-editing-workflow.mp4) · [对比原片和两版成片](docs/demos/05-editing-comparison.mp4) · [9 秒中文成片](docs/demos/06-edited-chinese.mp4) | [观看对话译制](docs/demos/01-agent-workflow.mp4) · [观看面板操作](docs/demos/02-panel-workflow.mp4) · [30 秒英语配音成片](docs/demos/03-earth-english.mp4) |
+https://github.com/user-attachments/assets/33016077-112b-4c79-9c0f-3691a73a5c94
 
+[观看操作录屏 · 4 分 51 秒](docs/demos/README.md#操作录屏)　·　[对照中文原片 · 37 秒](docs/demos/README.md#中文原片)
 
 ## 使用方式
 
@@ -18,7 +16,8 @@
 2. 剪辑：在聊天区描述要保留的片段、顺序、时长和字幕要求；Agent 生成或修改时间线。
 3. 直接译制：打开「译制」，点击「载入原片与识别字幕」，校订原文、时间和术语，再翻译、试听配音并应用结果。
 4. 文本译制：在聊天区输入 `把原文字幕翻译成英文并配音，允许一次时长改写`。后台依次生成译文和配音，保存为可修改的草稿版本；仅需翻译时可输入 `把字幕翻译成英文`，已有译文时可输入 `给当前译文配音`。
-5. 在「译制」中校订字幕、试听，确认交付审校，再导出视频和交付包。
+5. 剪辑与译制可以用一条指令提交，例如 `截取原片第 3 秒到第 20 秒，把片头记者出镜的部分换成相关资料画面，再切回原片。把解说翻译成英文字幕，用英文配音替换中文原声。` 工作台先保存剪辑，再按新时间线生成字幕和配音。
+6. 点字幕旁的「听原声」回听该句，用「译文配音」播放器对照试听。校订并确认后即可导出。
 
 交付包包含 `video.mp4`、原文/译文/双语三份 SRT、术语表和交付清单。当前部署提供一个英文音色，其他目标语言可单独翻译。
 
@@ -66,6 +65,8 @@ React / TypeScript / Vite、Python / FastAPI / Pydantic、C++17 / pybind11、Lan
 
 [质量协议与完整记录](docs/localization-quality-20261115.md) · [验证记录](docs/localization-verification.md) · [评测范围](docs/public-benchmarks.md)
 
+[简历固定版本](https://github.com/yeruoxiangchen/video_studio/tree/resume-20261116) · [最新代码](https://github.com/yeruoxiangchen/video_studio/tree/main) · [版本与评测记录](docs/versions.md) · [操作演示](docs/demos/README.md)
+
 ## 本地启动与检查
 
 ```bash
@@ -87,6 +88,10 @@ bash scripts/studio.sh build-web
 ```
 
 真实集成与浏览器验证需要实际 Compose 和本地模型服务。运行方法见[Agent 译制接入说明](docs/agent-localization.md)。
+
+## 模型评审
+
+对检索、剪辑、识别、翻译与配音产物运行文字、视觉和音频模型评审，并在三个固定的 Repurpose 样本上检验剪辑方案。评分协议和运行命令见[离线模型评审说明](docs/model-judge-evaluation.md)。
 
 ## 来源与许可
 
