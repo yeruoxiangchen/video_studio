@@ -1,83 +1,83 @@
-# 剪辑工作台
+# ![剪辑工作台](https://github.com/user-attachments/assets/c7318a8d-7b2c-4f92-b72b-032676206cc6)
 
-用文字剪辑视频、替换镜头，把解说译成英文字幕和配音。在同一条时间线上可以继续改稿、逐句试听和导出成片。
+用一段话剪辑视频、替换镜头，把中文解说译成英文字幕和配音。在同一条时间线上对照试听、按原话改稿，确认后导出成片。
+
+[视频演示](#天问一号英文成片) · [跟着做一次](#跟着做一次) · [系统实现](#系统实现) · [评测记录](#评测记录) · [本地运行](#本地运行)
 
 ## 天问一号英文成片
 
-将记者出镜的片头换成火星资料画面，再切回报道原片。第二轮剪掉首尾不完整的解说，留下约 13 秒的英文短片。
+这段 13 秒的英文短片取自一段中文现场报道。片头用火星资料画面替换记者出镜的镜头，再切回原片，解说贯穿两个镜头。
 
 https://github.com/user-attachments/assets/33016077-112b-4c79-9c0f-3691a73a5c94
 
-[观看操作录屏 · 4 分 51 秒](docs/demos/README.md#操作录屏)　·　[对照中文原片 · 37 秒](docs/demos/README.md#中文原片)
+<table align="left" width="48%">
+<tr><th width="385">操作录屏 · 4:51</th></tr>
+<tr><td width="385">
 
-## 使用方式
+https://github.com/user-attachments/assets/135bd2cd-2683-401c-9f84-67027e597da0
 
-1. 新建项目并上传带口播的原片，等待画面分析与语音识别完成。
-2. 剪辑：在聊天区描述要保留的片段、顺序、时长和字幕要求；Agent 生成或修改时间线。
-3. 直接译制：打开「译制」，点击「载入原片与识别字幕」，校订原文、时间和术语，再翻译、试听配音并应用结果。
-4. 文本译制：在聊天区输入 `把原文字幕翻译成英文并配音，允许一次时长改写`。后台依次生成译文和配音，保存为可修改的草稿版本；仅需翻译时可输入 `把字幕翻译成英文`，已有译文时可输入 `给当前译文配音`。
-5. 剪辑与译制可以用一条指令提交，例如 `截取原片第 3 秒到第 20 秒，把片头记者出镜的部分换成相关资料画面，再切回原片。把解说翻译成英文字幕，用英文配音替换中文原声。` 工作台先保存剪辑，再按新时间线生成字幕和配音。
-6. 点字幕旁的「听原声」回听该句，用「译文配音」播放器对照试听。校订并确认后即可导出。
+</td></tr>
+</table>
 
-交付包包含 `video.mp4`、原文/译文/双语三份 SRT、术语表和交付清单。当前部署提供一个英文音色，其他目标语言可单独翻译。
+<table align="right" width="48%">
+<tr><th width="385">中文原片 · 0:37</th></tr>
+<tr><td width="385">
 
-[操作与成片演示](docs/demos/README.md) · [详细交付流程](docs/business-delivery.md)
+https://github.com/user-attachments/assets/4ed456b2-7894-4693-940e-c007f0a46938
 
-## 项目功能
+</td></tr>
+</table>
 
-- **素材导入与理解**支持原片上传、画面分析、语音识别、镜头切分和质量检测，保留素材时间范围与分析依据。
-- **多模态素材检索**对素材库视频片段进行统一编码，融合语义召回、关键词检索、标签过滤和重排，支持文本与图片查询，返回可定位到原片时间段的素材。
-- **对话式剪辑**通过 LangGraph 串联需求理解、素材检索、时间线规划、字幕生成及校验，将自然语言转换为选段、裁剪、拆分、排序和字幕修改等操作。
-- **多轮改稿与版本管理**支持对话修改和手工编辑，保存时间线版本与修改记录，提供冲突检测、历史版本查看和回滚。
-- **字幕翻译与英文配音**在同一时间线上完成原文/译文校订、术语复用、字幕翻译和逐句英文配音，支持聊天指令、面板操作、配音试听和交付审校。
-- **版本联动**将字幕、译文、配音、审校及视频绑定具体版本，内容修改后提示需重新处理的环节，遇到版本冲突时保留人工修改。
-- **连续任务编排**将聊天译制需求转换为有类型的工具调用，通过持久化队列衔接翻译与配音，在同一数据库事务中应用译文并创建配音任务。
-- **成片渲染与交付**使用 FFmpeg 合成视频、字幕和音轨，进行完整解码验证，支持预览、下载，以及视频、原文/译文/双语字幕、术语表和交付清单的打包导出。
-- **异步任务与运行监视**由独立的分析、译制、渲染 Worker 执行耗时任务，展示处理进度、失败原因和运行记录，支持取消与重试。
-- **媒体预处理与资源回收**使用 C++/FFmpeg 批量抽帧，通过 pybind11 接入原片分析与叙事采样，支持时间戳与旋转处理，并限制内存占用。渲染任务持续更新心跳，取消或超时后回收对应 FFmpeg 进程组并保存记录。
+<br clear="all">
 
-聊天生成的结果保存为草稿，用户试听、校订并确认审校后导出。配音无法适配字幕时间窗时，任务会提示调整译文或时间后重试。
+## 跟着做一次
 
-## 技术栈
+上传中文原片，等画面分析和语音识别完成后，在聊天区连续发送两条指令。
 
-React / TypeScript / Vite、Python / FastAPI / Pydantic、C++17 / pybind11、LangGraph、PostgreSQL / SQLAlchemy / Alembic、Milvus、MinIO、FFmpeg、Docker Compose。
+**剪辑与译制**
 
-当前验证使用全本地模型：Qwen 多模态嵌入与重排、Qwen 视觉分析及剪辑规划、faster-whisper 多语言识别、Qwen 翻译、Piper 英文配音。模型、权重版本和部署角色分别记录在 `infra/` 与[部署说明](docs/local-deployment.md)，权重不随源码分发。
+> 截取原片第 3 秒到第 20 秒，剪成 17 秒横屏视频。片头记者出镜的部分换成与解说相关的资料画面，再切回原片。把记者解说翻译成英文字幕，并用英文配音替换中文原声。
 
-[C++ 媒体预处理、运行计时与任务回收](docs/native-pipeline-performance.md)
+**按原话改稿**
 
-## Go 网关接入
+> 在当前版本上，剪掉开头的“看点。”和结尾的“第二亮点的话”，只保留中间完整的解说。
 
-剪辑规划和字幕翻译已接入 Go 网关；两条实际浏览器旅程通过，应用、网关及账户记录的 28,214 Token 一致，残余预占为 0。[配置与记录](docs/go-gateway.md)。
+在「译制」面板点「听原声」，就能逐句与英文配音对照。确认后导出 MP4，也可下载含原文、译文、双语 SRT、术语表和交付清单的 ZIP。[操作录屏时间点与更多演示](docs/demos/README.md) · [面板操作与交付流程](docs/business-delivery.md)
 
-## 小规模质量记录
+## 系统实现
 
-以下为 2026-11-15 v7 固定协议的开发回归结果，本次界面及 Agent 译制编排改动沿用这些历史指标。20 条 FLEURS 录音已经用于调试；这些数字描述该固定小样本，不作为未见数据的泛化结论。
+- **理解素材与检索镜头**　faster-whisper 为原片解说生成带时间戳的文字。Qwen 提取素材库的视觉与文本特征，Milvus 向量召回结合关键词、标签过滤和重排，定位可替换的素材片段。
+- **编辑与版本管理**　LangGraph 将聊天要求转成时间线操作。画面、解说与字幕分别保留源时间和成片时间，所以替换镜头时能保留解说，再次裁剪时也能同步字幕。每轮改稿保存版本，支持冲突检测与回滚。
+- **字幕翻译与配音**　聊天和面板共用译制任务。Qwen 按字幕、术语表和时间窗生成译文，Piper 逐句生成英文配音。原文或时长变更后，工作台会标出需要更新的译文与音频。
+- **异步渲染与导出**　分析、译制和渲染使用独立 Worker。C++ 与 FFmpeg 批量抽帧，渲染期间报告进度，取消或超时后回收编码进程。字幕、音轨和导出文件绑定同一版本。
 
-| 检查 | 结果 |
+工作区使用 React 与 TypeScript，FastAPI 提供接口，PostgreSQL 保存项目与版本，MinIO 存储媒体。剪辑规划和字幕翻译支持通过 Go 网关调用模型。[系统架构](docs/architecture.md) · [译制编排](docs/agent-localization.md) · [媒体处理与耗时](docs/native-pipeline-performance.md) · [Go 网关联调](docs/go-gateway.md)
+
+## 评测记录
+
+以下为 v7 固定开发样本的回归结果。公开基准、组件质量和端到端交付分别计分。
+
+| 评测内容 | 样本与结果 |
 | --- | --- |
-| 实际音频 → ASR → 英文翻译，20 条 | BLEU 23.86283 / chrF++ 50.45888 |
-| 中文识别 | CER 6.29275% |
-| 实际 ASR → 完整译制视频 | 5/5 |
-| 配音组件回识别诊断 | WER 2.76498%，输入为人工中文对照路径的实际英文翻译 |
-| AgenticVBench 开发回归 | 2 道选片、2 道排序，reward 均为 1 |
-| 4 客户端、10 分钟稳定性 | 8/8 流程完成 |
+| 剪辑选片与排序 | AgenticVBench 选片、排序各 2 题，4 题的 reward 均为 1 |
+| 中文识别与中译英 | 20 条 FLEURS 录音，识别 CER **6.29%**，识别后翻译 BLEU **23.86**、chrF++ **50.46** |
+| 英文配音 | 用人工校订中文所对应的译文生成配音，回识别 WER **2.76%** |
+| 视频交付与并发 | 5/5 段视频完成识别、翻译、配音及导出。4 个客户端并发运行 10 分钟，8/8 条流程完成 |
 
-[质量协议与完整记录](docs/localization-quality-20261115.md) · [验证记录](docs/localization-verification.md) · [评测范围](docs/public-benchmarks.md)
+另用文字、视觉和音频模型评审剪辑、翻译及配音产物，并在三个固定的 Repurpose 样本上检查再剪辑方案。[质量指标与实验条件](docs/localization-quality-20261115.md) · [公开基准](docs/public-benchmarks.md) · [端到端验证](docs/localization-verification.md) · [模型评审协议](docs/model-judge-evaluation.md)
 
-[简历固定版本](https://github.com/yeruoxiangchen/video_studio/tree/resume-20261116) · [最新代码](https://github.com/yeruoxiangchen/video_studio/tree/main) · [版本与评测记录](docs/versions.md) · [操作演示](docs/demos/README.md)
+## 本地运行
 
-## 本地启动与检查
+按部署指南准备模型、数据库和对象存储后，从仓库根目录运行。工作台默认地址为 `http://127.0.0.1:18962`。[环境配置及远程访问](docs/local-deployment.md)
 
 ```bash
-# 配置真实模型、对象存储和数据库；环境文件保留在本机。
 bash scripts/studio.sh setup
-# 本机配置与首次权重准备，参见 docs/local-deployment.md。
 bash scripts/studio.sh compose up -d
 bash scripts/studio.sh status
 ```
 
-本机网页地址为 `http://127.0.0.1:18962`；远程使用时需按[部署说明](docs/local-deployment.md)转发网页及媒体端口。模型、缓存、日志、视频和数据库卷放在 `/data/zjr/camcat_studio/`；`CAMCAT_STUDIO_DATA` 可修改物理数据根目录。
+<details>
+<summary>开发检查与版本记录</summary>
 
 ```bash
 bash scripts/studio.sh unit
@@ -87,14 +87,10 @@ bash scripts/studio.sh test-web
 bash scripts/studio.sh build-web
 ```
 
-真实集成与浏览器验证需要实际 Compose 和本地模型服务。运行方法见[Agent 译制接入说明](docs/agent-localization.md)。
+可通过 `CAMCAT_STUDIO_DATA` 设置模型、素材、缓存与运行数据目录，默认值为 `/data/zjr/camcat_studio/`。[版本与发布记录](docs/versions.md) · [简历对应的固定版本](https://github.com/yeruoxiangchen/video_studio/tree/resume-20261116)
 
-## 模型评审
-
-对检索、剪辑、识别、翻译与配音产物运行文字、视觉和音频模型评审，并在三个固定的 Repurpose 样本上检验剪辑方案。评分协议和运行命令见[离线模型评审说明](docs/model-judge-evaluation.md)。
+</details>
 
 ## 来源与许可
 
-- 上游代码：CamCat contributors，MIT；Nova 工作区的布局与设计继续沿用上游实现。
-- 本项目：在上游基础上增加译制、业务交付、任务编排及对应验证。
-- 视频、音色、模型各自保留来源与许可链接，参见[演示来源](docs/demos/README.md)、[媒体清单](docs/media-licenses.json)和[译制依赖说明](docs/localization-notices.md)。代码的 MIT 许可不替代第三方素材及模型条款。
+工作台基于 CamCat 扩展，沿用 Nova 工作区布局，扩展了对话译制、按原话改稿、逐句试听与交付流程。源码采用 MIT 许可，示例视频、模型与音色按各自条款使用。[上游 CamCat](https://github.com/Kehan-Peng/CamCat-Agentic-Cut-Platform) · [代码许可](LICENSE) · [演示素材署名](docs/demos/README.md#来源) · [媒体清单](docs/media-licenses.json) · [译制依赖许可](docs/localization-notices.md)
