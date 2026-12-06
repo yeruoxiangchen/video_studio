@@ -1,34 +1,90 @@
-# ![剪辑工作台](https://github.com/user-attachments/assets/c7318a8d-7b2c-4f92-b72b-032676206cc6)
+<h1 align="center">Video Studio</h1>
 
-用一段话剪辑视频、替换镜头，把中文解说译成英文字幕和配音。在同一条时间线上对照试听、按原话改稿，确认后导出成片。
+<p align="center"><strong>对话式剪辑与视频译制工作台</strong></p>
 
-[视频演示](#天问一号英文成片) · [跟着做一次](#跟着做一次) · [系统实现](#系统实现) · [评测记录](#评测记录) · [本地运行](#本地运行)
+<p align="center">
+  上传原片，用对话选镜、裁剪与多轮改稿。<br>
+  在同一条时间线上对照原声、字幕与英文配音，确认后导出成片。
+</p>
 
-## 天问一号英文成片
+<p align="center">
+  <a href="#演示"><strong>观看演示</strong></a> ·
+  <a href="#本地运行">本地运行</a> ·
+  <a href="#系统实现">系统实现</a> ·
+  <a href="#评测记录">评测记录</a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-356B9C?style=flat-square&amp;logo=python&amp;logoColor=white" alt="Python" />
+  <img src="https://img.shields.io/badge/TypeScript-2563A8?style=flat-square&amp;logo=typescript&amp;logoColor=white" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/React-167086?style=flat-square&amp;logo=react&amp;logoColor=white" alt="React" />
+  <img src="https://img.shields.io/badge/FastAPI-097F71?style=flat-square&amp;logo=fastapi&amp;logoColor=white" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/LangGraph-58469B?style=flat-square&amp;logo=langgraph&amp;logoColor=white" alt="LangGraph" />
+  <img src="https://img.shields.io/badge/PostgreSQL-315E8D?style=flat-square&amp;logo=postgresql&amp;logoColor=white" alt="PostgreSQL" />
+  <img src="https://img.shields.io/badge/Milvus-5751AD?style=flat-square&amp;logo=milvus&amp;logoColor=white" alt="Milvus" />
+  <img src="https://img.shields.io/badge/FFmpeg-31783D?style=flat-square&amp;logo=ffmpeg&amp;logoColor=white" alt="FFmpeg" />
+  <img src="https://img.shields.io/badge/Docker-176BA7?style=flat-square&amp;logo=docker&amp;logoColor=white" alt="Docker" />
+</p>
+
+<p align="center">
+  <a href="docs/images/showcase/workbench.webp">
+    <img src="docs/images/showcase/workbench.webp" width="100%" alt="剪辑工作台实拍。左侧素材和执行记录，中间视频预览与多轨时间线，右侧是剪辑对话。" />
+  </a>
+</p>
+
+## 演示
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/demos/04-editing-workflow.mp4"><img src="docs/images/showcase/editing.webp" width="100%" alt="从太空看地球的剪辑成片画面，点击观看多轮剪辑录屏" /></a><br />
+      <strong>对话剪辑与多轮改稿</strong><br />
+      把原片剪成 17 秒，再通过一条指令缩到 9 秒、精简字幕并保留中文原声。<br />
+      <a href="docs/demos/04-editing-workflow.mp4">操作录屏</a> · <a href="docs/demos/05-editing-comparison.mp4">两版成片对照</a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/demos/07-tianwen-english.mp4"><img src="docs/images/showcase/dubbing.webp" width="100%" alt="带英文字幕的火星画面，点击观看天问一号译制成片" /></a><br />
+      <strong>视频译制与英文配音</strong><br />
+      把现场中文报道译成英文字幕和配音，片头替换为火星画面后切回原片。<br />
+      <a href="docs/demos/07-tianwen-english.mp4">英文成片</a> · <a href="docs/demos/01-agent-workflow.mp4">译制流程录屏</a>
+    </td>
+  </tr>
+</table>
+
+### 天问一号英文成片
 
 这段 13 秒的英文短片取自一段中文现场报道。片头用火星资料画面替换记者出镜的镜头，再切回原片，解说贯穿两个镜头。
 
-https://github.com/user-attachments/assets/33016077-112b-4c79-9c0f-3691a73a5c94
+[观看英文成片](docs/demos/07-tianwen-english.mp4) · [观看中文原报道（00:34 起）](https://www.chinanews.com/sh/shipin/cns/2020/07-22/news863089.shtml) · [更多样片与素材来源](docs/demos/README.md)
 
-<table align="left" width="48%">
-<tr><th width="385">操作录屏 · 4:51</th></tr>
-<tr><td width="385">
+## 本地运行
 
-https://github.com/user-attachments/assets/135bd2cd-2683-401c-9f84-67027e597da0
+按部署指南准备模型、数据库和对象存储后，从仓库根目录运行。工作台默认地址为 `http://127.0.0.1:18962`。[环境配置及远程访问](docs/local-deployment.md)
 
-</td></tr>
-</table>
+```bash
+bash scripts/studio.sh setup
+bash scripts/studio.sh compose up -d
+bash scripts/studio.sh status
+```
 
-<table align="right" width="48%">
-<tr><th width="385">中文原片 · 0:37</th></tr>
-<tr><td width="385">
+<p align="center">
+  <img src="docs/images/showcase/runtime.webp" width="100%" alt="实际部署状态。Docker Compose 中的 API、存储、媒体处理 Worker 均在运行，工作台 API 返回 ready。" />
+</p>
 
-https://github.com/user-attachments/assets/4ed456b2-7894-4693-940e-c007f0a46938
+<details>
+<summary>开发检查与版本记录</summary>
 
-</td></tr>
-</table>
+```bash
+bash scripts/studio.sh unit
+bash scripts/studio.sh lint
+bash scripts/studio.sh contracts --check
+bash scripts/studio.sh test-web
+bash scripts/studio.sh build-web
+```
 
-<br clear="all">
+可通过 `CAMCAT_STUDIO_DATA` 设置模型、素材、缓存与运行数据目录，默认值为 `/data/zjr/camcat_studio/`。[版本与发布记录](docs/versions.md) · [简历对应的固定版本](https://github.com/yeruoxiangchen/video_studio/tree/resume-20261116)
+
+</details>
 
 ## 跟着做一次
 
@@ -42,7 +98,7 @@ https://github.com/user-attachments/assets/4ed456b2-7894-4693-940e-c007f0a46938
 
 > 在当前版本上，剪掉开头的“看点。”和结尾的“第二亮点的话”，只保留中间完整的解说。
 
-在「译制」面板点「听原声」，就能逐句与英文配音对照。确认后导出 MP4，也可下载含原文、译文、双语 SRT、术语表和交付清单的 ZIP。[操作录屏时间点与更多演示](docs/demos/README.md) · [面板操作与交付流程](docs/business-delivery.md)
+在「译制」面板点「听原声」，就能逐句与英文配音对照。确认后导出 MP4，也可下载含原文、译文、双语 SRT、术语表和交付清单的 ZIP。[操作录屏与更多演示](docs/demos/README.md) · [面板操作与交付流程](docs/business-delivery.md)
 
 ## 系统实现
 
@@ -65,31 +121,6 @@ https://github.com/user-attachments/assets/4ed456b2-7894-4693-940e-c007f0a46938
 | 视频交付与并发 | 5/5 段视频完成识别、翻译、配音及导出。4 个客户端并发运行 10 分钟，8/8 条流程完成 |
 
 另用文字、视觉和音频模型评审剪辑、翻译及配音产物，并在三个固定的 Repurpose 样本上检查再剪辑方案。[质量指标与实验条件](docs/localization-quality-20261115.md) · [公开基准](docs/public-benchmarks.md) · [端到端验证](docs/localization-verification.md) · [模型评审协议](docs/model-judge-evaluation.md)
-
-## 本地运行
-
-按部署指南准备模型、数据库和对象存储后，从仓库根目录运行。工作台默认地址为 `http://127.0.0.1:18962`。[环境配置及远程访问](docs/local-deployment.md)
-
-```bash
-bash scripts/studio.sh setup
-bash scripts/studio.sh compose up -d
-bash scripts/studio.sh status
-```
-
-<details>
-<summary>开发检查与版本记录</summary>
-
-```bash
-bash scripts/studio.sh unit
-bash scripts/studio.sh lint
-bash scripts/studio.sh contracts --check
-bash scripts/studio.sh test-web
-bash scripts/studio.sh build-web
-```
-
-可通过 `CAMCAT_STUDIO_DATA` 设置模型、素材、缓存与运行数据目录，默认值为 `/data/zjr/camcat_studio/`。[版本与发布记录](docs/versions.md) · [简历对应的固定版本](https://github.com/yeruoxiangchen/video_studio/tree/resume-20261116)
-
-</details>
 
 ## 来源与许可
 

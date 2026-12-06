@@ -1,18 +1,10 @@
 # 剪辑工作台演示
 
-## 操作录屏
+## 天问一号英文成片
 
-同一次对话里，先要求工作台截取中文报道、替换记者出镜的画面并译成英文，再按原话剪掉首尾两句。录屏中可以听到原声和英文配音。
+同一次对话里，先要求工作台截取中文报道、替换记者出镜的画面并译成英文，再按原话剪掉首尾两句。成片带英文配音和英文字幕。
 
-**01:36** 提交剪辑与译制要求　·　**02:44** 试听英文配音　·　**03:35** 查看第二版时间线　·　**04:48** 渲染完成
-
-https://github.com/user-attachments/assets/135bd2cd-2683-401c-9f84-67027e597da0
-
-## 中文原片
-
-这段 37 秒的天问一号发射前报道保留了现场中文解说，可与[英文成片](../../README.md#天问一号英文成片)对照观看。
-
-https://github.com/user-attachments/assets/4ed456b2-7894-4693-940e-c007f0a46938
+[13 秒英文成片](07-tianwen-english.mp4) · [中文原报道（00:34 起）](https://www.chinanews.com/sh/shipin/cns/2020/07-22/news863089.shtml)
 
 ## 更多演示
 
@@ -73,4 +65,4 @@ python scripts/package_editing_demo.py \
 - 英文音轨：本地 Piper `en_US-lessac-medium`，权重版本及 [MODEL_CARD](https://huggingface.co/rhasspy/piper-voices/blob/b145f2ac26522d6a2ccde0164b7b0e48b1e3199c/en/en_US/lessac/medium/MODEL_CARD) 与数据许可链接保留在部署记录。中文合成输入仅用于本地流程验证，公开文件为操作录屏和英文成片。
 - 录制方式：天问一号演示录自实际工作台操作。地球科普演示由 Playwright 操作 Compose 网站录制，使用 FFmpeg 剪短等待并转码。
 
-文件摘要、实际时长及此次验收范围见 [manifest.json](manifest.json)。源码使用 MIT 许可，第三方媒体及音色适用各自条款。
+地球科普译制的文件摘要、实际时长和验收范围见 [manifest.json](manifest.json)。源码使用 MIT 许可，第三方媒体及音色适用各自条款。
