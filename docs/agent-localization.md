@@ -57,8 +57,3 @@ bash scripts/studio.sh browser e2e/compound-edit-localization.spec.ts
 ```
 
 API 集成包括普通剪辑分流、不支持的配音语言、连续任务、应用幂等、人工版本冲突及审校门槛。输入中的语句时间窗可人工调整；模型输出来自真实服务。浏览器覆盖原片上传、直接面板入口、文本译制、试听、确认、FFmpeg 导出、真实播放和 ZIP 下载。
-
-本轮为功能编排验收；质量分数仍引用 `docs/localization-quality-20261115.md` 中固定 v7 协议，不将新 UI 验证当作质量重测。
-
-
-此次交付的实际结果：后端 543、前端 37 项单元测试、真实 API 2 项、浏览器三条旅程逐条通过；验收摘要见 [workstation-acceptance-20261115.json](workstation-acceptance-20261115.json)。

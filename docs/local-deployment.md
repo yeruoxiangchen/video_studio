@@ -1,6 +1,4 @@
-# 本机 CamCat 完整部署
-
-Go 网关接入、独立账户及实际剪辑/译制对账见 [视频工作台网关接入](../../llm_gateway/docs/video-studio.md)。已保存连接会由本部署配置生成器恢复，模型渠道变更需同步核对。
+# 本地部署
 
 源码基线为 `upstream.lock.json` 中的 CamCat 提交。工作台、领域命令、LangGraph、
 任务队列和渲染沿用上游，译制接入原时间线。
@@ -27,15 +25,9 @@ Go 网关接入、独立账户及实际剪辑/译制对账见 [视频工作台�
 | Compose | PostgreSQL、etcd、MinIO、Milvus、迁移、API、分析 Worker、译制 Worker、渲染 Worker、Web 和 Piper |
 
 核心模型每张卡共用 0.86 的进程显存上限，要求启动前至少 22528 MiB 空闲。
-原独立 Qwen3-8B 翻译服务已停止以释放 GPU 2，其验证记录保留。当前原生验证命令
-使用 `config/active-translation.env`；原独立服务配置仍在 `config/translation.env`。
 物理 GPU 编号、UUID、角色和量化方式记录在 `checks/local-models-server.json`。
-2026-11-15 的译制质量优化继续使用核心服务的 Qwen3-VL-8B-Instruct：
-完整含义优先、确定性生成，配音反馈后才进行用户允许的时长调整。
+默认译制模型为 Qwen3-VL-8B-Instruct。优先保留完整含义，按配音反馈处理用户允许的时长调整。
 真实词概率、词时间戳和原始识别文本保存在后端原片分析证据中，随临时原片四小时过期。
-可选 Hy-MT 专用翻译适配器经过同样本比较后未被选为当前配置，
-`camcat-studio-specialist-translation.service` 已停止；其固定权重与失败结果仍保留在数据盘。
-配置、比较与本轮完整验收见[实际语音译制质量优化](localization-quality-20261115.md)。
 业务交付流程与新增接口见[英文视频交付](business-delivery.md)。
 `CAMCAT_DELIVERY_MAX_BYTES` 默认 536870912（512 MiB），
 控制单个交付包内视频的大小；打包临时文件保存在数据盘 `runtime/delivery-tmp/`。

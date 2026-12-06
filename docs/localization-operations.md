@@ -138,4 +138,3 @@ bash scripts/studio.sh browser e2e/camcat.spec.ts
 ```
 
 最终验收还需实际迁移 up/down/up、Postgres/Milvus/S3/模型集成及 Compose 浏览器旅程。
-实际执行结果与具体缺项记录在 `localization-verification.md`。

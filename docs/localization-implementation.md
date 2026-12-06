@@ -46,8 +46,4 @@ Real speech and FFmpeg checks exercise the existing TimelineCompilerV2, RenderBu
 renderer and output verifier. An observed output-frame-rate mismatch was corrected
 with explicit CFR output and a new renderer implementation version.
 
-See [运行说明](localization-operations.md), [sources and notices](localization-notices.md)
-and [verification status](localization-verification.md). Real Docker Compose and
-browser acceptance completed on 2026-11-11, followed by a one-minute edited
-localization sample. Performance and failure-path checks are documented in
-[性能与稳定性验收](performance-reliability.md).
+See [运行说明](localization-operations.md) and [sources and notices](localization-notices.md).
