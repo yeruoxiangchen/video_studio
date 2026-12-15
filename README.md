@@ -39,7 +39,7 @@ https://github.com/user-attachments/assets/83e88d11-d9e3-4283-a72e-73849488219a
 
 ### 剪辑与译制｜天问一号
 
-截取中文原片的第 3 至 20 秒，将片头的记者出镜画面换成火星公转示意动画，再切回现场报道，全程配上英文字幕和旁白。[演示素材署名](docs/demos/README.md#来源)
+截取原片第 3 至 20 秒，用火星公转动画替换片头的记者画面，配上英文字幕和旁白。[素材署名](docs/demos/README.md#来源)
 
 <table align="left" width="48%">
 <tr><th width="385">中文原片 · 36.6 秒</th></tr>
