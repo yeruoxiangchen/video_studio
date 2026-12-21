@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -255,4 +256,9 @@ def build_filter_expression(filters: dict[str, Any]) -> str:
             clauses.extend(f"json_contains(tags, {json.dumps(str(tag))})" for tag in value if tag)
         elif key == "minimum_risk_score" and isinstance(value, (int, float)):
             clauses.append(f"risk_score >= {min(1.0, max(0.0, float(value)))}")
+        elif key == "minimum_duration_seconds" and isinstance(value, (int, float)):
+            if math.isfinite(value) and value > 0:
+                clauses.append(f"duration >= {float(value)!r}")
+        elif key == "excluded_segment_ids" and isinstance(value, list) and value:
+            clauses.append(f"segment_id not in {json.dumps([str(item) for item in value])}")
     return " and ".join(clauses)

@@ -24,3 +24,176 @@ button,
 input {
   font: inherit;
 }
+
+/* Nova shell: keep the navigation rail fixed while each pane scrolls independently. */
+.project-home, .studio-shell {
+  --border: #24282d;
+  --secondary: #a1abb7;
+  --hint: #92d4fe;
+  --inset: clamp(16px, 3vw, 48px);
+  color-scheme: dark;
+  scrollbar-width: thin;
+}
+:is(.project-home,.studio-shell) :focus-visible {outline:2px solid #7ac8ff;outline-offset:2px}
+:is(.project-home,.studio-shell) button {transition:color .15s,background-color .15s,border-color .15s}
+:is(.project-home,.studio-shell) [data-testid=product-navigation] nav button {font-size:11px;color:#9ea7b1}
+:is(.project-home,.studio-shell) [data-testid=product-navigation] nav [aria-current] {background:#15232e;border-color:#224155;color:#bde6ff}
+[data-testid=product-navigation] nav button span {font-size:11px}
+.home-header,.studio-header {
+  height:68px;flex:none;display:flex;align-items:center;gap:12px;background:#060708;
+  padding:0 24px;border-bottom:1px solid #1b1d1f;
+}
+.studio-brand {margin-right:auto;display:flex;align-items:center;gap:11px;font-weight:700;font-size:21px;color:#fff}
+.home-button,.export-action,.project-controls select,.project-search {
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  padding:0 14px;height:37px;border-radius:10px;border:1px solid #30363b;
+  color:#e2e7eb;background:#111417;font-size:13px;white-space:nowrap;
+}
+.home-button svg,.project-search svg {width:16px;height:16px;flex:none}
+.home-button:hover,.project-controls select:hover {background:#191e22;border-color:#424c53}
+.home-button.create,.export-action {background:#f7f9fb;color:#101316;font-weight:650;border-color:transparent}
+.home-button.create:hover,.export-action:enabled:hover {background:#d7ebfb}
+.home-button.refresh {padding:0;width:37px;color:var(--secondary)}
+.project-content {
+  min-height:0;overflow-y:auto;scrollbar-gutter:stable;scrollbar-width:thin;
+  scrollbar-color:#363c44 transparent;background:#090a0c;
+  padding:0 max(var(--inset), (100% - 1360px)/2) 28px;
+}
+.project-controls {
+  position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;
+  padding:28px 0 22px;flex-wrap:wrap;background:#090a0c;
+}
+.project-title {display:flex;align-items:baseline;gap:14px;margin-right:auto}
+.project-title h1 {font-size:24px;font-weight:650;color:white;letter-spacing:-.5px}
+.project-title span {font-size:12px;color:var(--secondary)}
+.project-search {color:var(--secondary);padding:0 11px;width:clamp(225px,21vw,320px)}
+.project-search input {background:none;color:#f2f7fa;min-width:0;width:100%;outline:none!important}
+.project-search:focus-within {border-color:#649ec0}
+.project-controls select {padding:0 8px;cursor:pointer}
+.project-results {display:grid;gap:10px}
+.no-projects {display:grid;justify-items:center;gap:18px;margin:15vh auto;color:var(--secondary)}
+.project-card {overflow:hidden;border-radius:14px;border:1px solid var(--border);background:linear-gradient(100deg,#13161a,#101214)}
+.project-card:hover,.project-card:focus-within {border-color:#414a54}
+.project-row {display:grid;grid-template-columns:156px minmax(0,1fr) 90px 36px;align-items:center;gap:22px;padding:13px 16px}
+.project-poster {position:relative;display:grid;place-items:center;width:100%;aspect-ratio:16 / 9;overflow:hidden;border-radius:9px;border:1px solid #ffffff14}
+.project-poster>svg {width:30px;height:30px;color:#7e8d99}
+.project-summary {min-width:0;text-align:left;align-self:stretch}
+.project-summary h2 {color:#f2f5f8;font-size:16px;font-weight:560;line-height:1.5;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.project-summary:hover h2 {color:#bbe3ff}
+.project-subtitle {display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;color:var(--secondary);margin-top:11px}
+.project-subtitle span {position:relative}
+.project-subtitle span::before {content:"";position:absolute;width:2px;height:2px;border-radius:100%;background:#79818b;left:-10px;top:50%}
+.project-status {font-size:11px}
+.studio-header>div:first-child {margin-right:auto}
+.studio-header button[aria-label="返回项目列表"]>span {font-size:20px}
+.studio-header [title] {font-size:13px}
+.studio-version {font:12px ui-monospace,monospace;color:#a2afbc;border-radius:6px;padding:4px 7px;border:1px solid #282e35;background:#13171c}
+.studio-state {color:var(--secondary);font-size:12px;white-space:nowrap}
+.export-action:disabled {color:#929daa;background:#20262c;cursor:not-allowed}
+.studio-panels {min-height:0;min-width:0;display:grid;overflow:hidden;grid-template-columns:clamp(240px,20vw,390px) minmax(0,1fr) clamp(325px,27vw,500px)}
+.mobile-panels {display:none}
+.studio-panels>*,.studio-assistant>*,.studio-media>* {min-width:0}
+.studio-media>div {padding:14px}
+.studio-media #evidence-section+div {margin-top:0}
+.studio-media #evidence-section+div+div>div {color:#939ea9;font-size:12px}
+.workflow-details {margin-top:18px;border-block:1px solid #22262b}
+.workflow-details summary {cursor:pointer;padding:13px 0;font-size:12px;font-weight:550;color:#aeb9c3}
+.workflow-details>div {padding:8px 0;background:none;border:none;margin-bottom:8px}
+.workflow-details>div>div {justify-content:space-around}
+.workflow-details>div>div>span {margin-top:11px;min-width:0}
+.workflow-details>div>div>div {width:13%}
+.workflow-details>div>div>div>div {width:23px;height:23px}
+.studio-assistant {overflow:hidden;overflow-wrap:anywhere}
+.studio-assistant>div:nth-child(2) {scrollbar-width:thin}
+.studio-assistant>div:last-child {max-height:65%;overflow:auto;scrollbar-width:thin}
+.analysis-mode {color:#a9b6be}
+.analysis-mode button {font-size:12px}
+.assistant-welcome {margin:8% 4px 0;font-size:13px;color:#9ba7b3;line-height:1.8}
+.assistant-welcome h3 {font-size:18px;font-weight:600;color:#e3eaf0;margin-bottom:9px}
+.assistant-welcome p {margin-bottom:18px}
+.assistant-welcome button {display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%;background:#101315;color:#cbd6de;text-align:left;padding:10px 12px;border-radius:10px;margin-top:8px;border:1px solid var(--border)}
+.assistant-welcome button:hover {background:#12202a;border-color:#305773;color:var(--hint)}
+.agent-input {background:#121518;border-color:#2c3239;padding:12px}
+.agent-input:focus-within {border-color:#659bbd}
+.agent-input>div:first-child>button {max-width:100%;white-space:normal;border-radius:8px;font-size:12px;padding:6px 9px}
+.agent-input>div:first-child>button:first-child {background:#142731;border-color:#214355;color:#b9e4ff}
+.agent-input>div:nth-child(2) {display:flex;align-items:center;flex-wrap:wrap;gap:4px;background:#090b0d;border-radius:12px;padding:5px 6px}
+.agent-input #agent-query {order:-1;width:100%;font-size:14px;border:none;border-radius:0;padding:6px;height:39px;background:none;outline:none}
+.agent-input #agent-query::placeholder {color:#909aa6}
+.agent-input>div:nth-child(2)>.absolute {position:static;transform:none}
+.agent-input>div:nth-child(2)>div {margin-left:auto}
+.agent-input [aria-label="发送剪辑需求"]:enabled {background:#bbe5ff}
+.agent-input [role=status] {font-size:11px;padding:0 4px}
+.plan-tabs {overflow-x:auto;gap:clamp(12px,1.6vw,24px);white-space:nowrap;scrollbar-width:thin}
+.plan-tabs button {flex:none}
+.player-bar {padding-inline:12px}
+.player-bar>div {white-space:nowrap}
+[data-testid=editor-scroll-region]>div:first-child {min-height:unset}
+[data-testid=editor-scroll-region] {container-type:inline-size}
+[data-testid=editor-scroll-region] .text-\[10px\],.studio-media .text-\[10px\] {font-size:11px}
+[data-testid=editor-scroll-region] :is(.text-\[\#69717b\],.text-\[\#6f7882\]) {color:#939fab}
+@container (max-width:500px) {
+  .player-bar>div:last-child,.player-bar>div:first-child>svg {display:none}
+  .player-bar>div {gap:3px}
+  .plan-tabs {gap:13px;padding-inline:10px}
+  [aria-label="译制工作区"] {padding-inline:8px}
+  [aria-label="译制工作区"] .grid {grid-template-columns:minmax(0,1fr)}
+  [aria-label="译制工作区"]>div {flex-wrap:wrap}
+}
+@media (max-width:1120px) {
+  .studio-panels {display:flex;flex-direction:column}
+  .mobile-panels {display:flex;flex:none;border-bottom:1px solid var(--border);padding:6px;background:#090c0f;gap:4px}
+  .mobile-panels button {padding:8px;font-size:12px;flex:1;border-radius:7px;color:var(--secondary)}
+  .mobile-panels [aria-pressed=true] {color:#c8e9ff;background:#18303e}
+  .studio-panels>aside,.studio-panels>section {flex:1}
+  .studio-panels:not([data-panel=media]) .studio-media,
+  .studio-panels:not([data-panel=editor]) #editor-workspace,
+  .studio-panels:not([data-panel=assistant]) .studio-assistant {display:none}
+  .studio-assistant>div {width:100%;max-width:740px;margin-inline:auto}
+  [data-testid=product-content] {overflow:auto}
+  [data-testid=product-content]>div:last-child {display:flex;flex-direction:column;flex:auto;min-height:auto;overflow:visible}
+  [data-testid=product-content]>div:last-child>section {overflow:visible;min-height:auto;height:auto}
+}
+@media (max-width:875px) {
+  .project-title {width:100%}
+  .project-search {flex:1;min-width:130px}
+  .project-row {grid-template-columns:120px minmax(0,1fr) 32px;gap:14px}
+  .project-status {display:none}
+  .project-subtitle {gap:4px 10px}
+  .project-subtitle span::before {display:none}
+}
+@media (max-width:720px) {
+  .home-header,.studio-header {gap:8px;padding:0 12px;height:56px}
+  .studio-brand,.studio-header button[aria-label="返回项目列表"]>span {font-size:16px;gap:6px}
+  .studio-header button[aria-label="返回项目列表"]>span,.studio-state {display:none}
+  .studio-header>div:first-child {gap:7px}
+  .home-button,.project-controls select,.export-action {height:34px;font-size:12px;padding:0 10px;gap:5px}
+  .project-controls {gap:7px;padding:19px 0}
+  .project-title h1 {font-size:20px}
+  .project-content {padding-inline:12px;scrollbar-gutter:auto}
+  .project-row {grid-template-columns:82px minmax(0,1fr) 27px;padding:13px 9px;gap:10px}
+  .project-summary h2 {font-size:14px;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+  .project-subtitle {font-size:11px;gap:3px 10px;margin-top:6px}
+  .project-subtitle time {width:100%}
+  .project-row button:last-child {width:26px}
+  .studio-layout,[data-testid=project-layout] {display:flex;flex-direction:column}
+  .studio-layout>main,[data-testid=project-content] {flex:1}
+  [data-testid=product-navigation] {display:block;flex:none;border-right:0;border-bottom:1px solid #24272a;padding:0}
+  [data-testid=product-navigation]>div:last-child {display:none}
+  [data-testid=product-navigation] nav {display:flex;gap:4px;padding:5px 8px}
+  [data-testid=product-navigation] nav button {flex:1;height:48px;margin:0!important;padding:0;gap:2px}
+  [data-testid=product-navigation] nav svg {height:16px;width:16px}
+  .studio-assistant>div:last-child {padding:10px}
+  #editor-workspace>div:first-child {padding-inline:9px}
+  #editor-workspace>div:first-child>div {gap:5px}
+  [data-testid=editor-scroll-region] {padding:9px}
+  [data-testid=product-content]>div {padding:12px}
+  [data-testid=product-content]>div:last-child>section {padding:14px}
+  [data-testid=product-content] section .grid {grid-template-columns:minmax(0,1fr)}
+  [data-testid=product-content] .flex {flex-wrap:wrap}
+  [data-testid=product-content] {overflow-wrap:anywhere}
+}
+@media (max-width:375px) {
+  .studio-brand svg,.home-header .home-button svg {display:none}
+  .agent-input>div:first-child>button {font-size:11px}
+}

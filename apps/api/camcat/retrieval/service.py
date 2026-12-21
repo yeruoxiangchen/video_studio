@@ -64,7 +64,11 @@ class RetrievalService:
 
             candidate_limit = min(200, max(50, top_k * 5))
             expression = build_filter_expression(
-                {key: value for key, value in filters.items() if key == "asset_id"}
+                {
+                    key: value
+                    for key, value in filters.items()
+                    if key in {"asset_id", "minimum_duration_seconds", "excluded_segment_ids"}
+                }
             )
             with ThreadPoolExecutor(max_workers=3, thread_name_prefix="camcat-recall") as pool:
                 dense_future = pool.submit(
@@ -167,14 +171,22 @@ class RetrievalService:
                 image_path.unlink(missing_ok=True)
 
 
-def _write_query_image(value: str) -> Path:
+def decode_query_image(value: str) -> bytes:
     encoded = value.split(",", 1)[1] if value.startswith("data:") and "," in value else value
+    limit = 20 * 1024 * 1024
+    if len(encoded) > 4 * ((limit + 2) // 3):
+        raise ValueError("query image must be between 1 byte and 20 MiB")
     try:
         content = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValueError("query_image_base64 is not valid base64") from exc
-    if not content or len(content) > 20 * 1024 * 1024:
+    if not content or len(content) > limit:
         raise ValueError("query image must be between 1 byte and 20 MiB")
+    return content
+
+
+def _write_query_image(value: str) -> Path:
+    content = decode_query_image(value)
     descriptor, raw_path = tempfile.mkstemp(prefix="camcat-query-", suffix=".jpg")
     import os
 

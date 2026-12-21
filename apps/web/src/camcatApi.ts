@@ -1,11 +1,16 @@
 import type {
   AgenticSearchResponse as AgenticSearchDto,
+  AgentDispatchResponse as AgentDispatchDto,
+  AfterEditLocalization,
   EditingSessionResponse as EditingSessionDto,
   EditCommandBatch as EditCommandBatchDto,
   EditingProjectV2,
   JobResponse as JobDto,
   SourceMediaReference as SourceMediaDto,
   SourceUploadResponse as SourceUploadDto,
+  LocalizationContext as LocalizationContextDto,
+  TranslateRequest,
+  DubRequest,
 } from "./generated/api";
 
 export type FetchLike = typeof fetch;
@@ -17,6 +22,8 @@ export type ProjectResponse = {
   created_at: string;
   updated_at: string;
 };
+
+export type ProjectWithSessions = ProjectResponse & { sessions: EditingSessionResponse[] };
 
 export type PageResponse<T> = {
   items: T[];
@@ -64,6 +71,8 @@ export type AgentProgressEvent = {
   message: string;
   session?: EditingSessionResponse;
   agent_run?: AgenticSearchResponse;
+  localization_job_id?: string;
+  render_job_id?: string;
 };
 
 export type RankedSegment = {
@@ -136,6 +145,7 @@ export type JobResponse = Omit<JobDto, "status" | "result"> & {
 };
 
 export type RenderJobResponse = JobResponse;
+export type LocalizationContext = Omit<LocalizationContextDto, "jobs"> & { jobs: JobResponse[] };
 
 export type AuditEvent = {
   audit_event_id: string;
@@ -162,7 +172,7 @@ export type WorkspaceEvidenceItem = {
 export type WorkspaceTraceRow = {
   time: string;
   name: string;
-  status: "done" | "running";
+  status: "done" | "running" | "failed";
   elapsed?: string;
 };
 
@@ -228,11 +238,31 @@ export function createCamCatApiClient({ baseUrl, userId, fetchImpl = fetch }: Cl
     });
   }
 
+  function listProjects(cursor?: string) {
+    const params = new URLSearchParams({ include_sessions: "true" });
+    if (cursor) params.set("cursor", cursor);
+    return requestJson<PageResponse<ProjectWithSessions>>(`/api/v1/projects?${params}`, {method: "GET"});
+  }
+
+  async function listAllProjects(): Promise<ProjectWithSessions[]> {
+    const projects = new Map<string, ProjectWithSessions>();
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await listProjects(cursor);
+      for (const project of page.items) projects.set(project.project_id, project);
+      cursor = page.next_cursor ?? undefined;
+      if (cursor) {
+        if (cursors.has(cursor)) throw new Error("项目分页游标重复，请刷新重试。");
+        cursors.add(cursor);
+      }
+    } while (cursor);
+    return [...projects.values()];
+  }
+
   return {
-    listProjects(cursor?: string) {
-      const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
-      return requestJson<PageResponse<ProjectResponse>>(`/api/v1/projects${suffix}`, { method: "GET" });
-    },
+    listProjects,
+    listAllProjects,
 
     createProject(name: string) {
       return json<ProjectResponse>("/api/v1/projects", "POST", { name });
@@ -277,6 +307,45 @@ export function createCamCatApiClient({ baseUrl, userId, fetchImpl = fetch }: Cl
 
     getJob(jobId: string) {
       return requestJson<JobResponse>(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { method: "GET" });
+    },
+
+    getLocalizationContext(sessionId: string, sourceTrackId?: string) {
+      return requestJson<LocalizationContext>(
+        `/api/v1/editing/sessions/${encodeURIComponent(sessionId)}/localization${sourceTrackId ? `?source_track_id=${encodeURIComponent(sourceTrackId)}` : ""}`, {method: "GET"},
+      );
+    },
+
+    translateSubtitles(sessionId: string, payload: TranslateRequest) {
+      return json<JobResponse>(
+        `/api/v1/editing/sessions/${encodeURIComponent(sessionId)}/localization/translate`, "POST", payload,
+      );
+    },
+
+    dubSubtitles(sessionId: string, payload: DubRequest) {
+      return json<JobResponse>(
+        `/api/v1/editing/sessions/${encodeURIComponent(sessionId)}/localization/dub`, "POST", payload,
+      );
+    },
+
+    applyLocalizationResult(sessionId: string, jobId: string, baseVersion: number) {
+      return json<EditingSessionResponse>(
+        `/api/v1/editing/sessions/${encodeURIComponent(sessionId)}/localization/${encodeURIComponent(jobId)}/apply`,
+        "POST", {base_version: baseVersion},
+      );
+    },
+
+    confirmLocalizationReview(sessionId: string, baseVersion: number) {
+      return json<EditingSessionResponse>(
+        `/api/v1/editing/sessions/${encodeURIComponent(sessionId)}/localization/review`,
+        "POST", {base_version: baseVersion, confirmed: true},
+      );
+    },
+
+    async downloadLocalizationDelivery(sessionId: string, jobId: string, baseVersion: number) {
+      const path = `/api/v1/editing/sessions/${encodeURIComponent(sessionId)}/localization/delivery/${encodeURIComponent(jobId)}?base_version=${baseVersion}`;
+      const response = await fetchImpl(`${normalizedBaseUrl}${path}`, {method: "GET", headers: {"X-User-Id": userId}});
+      if (!response.ok) throw new CamCatApiError(response.status, await readJson(response));
+      return response.blob();
     },
 
     listJobs(cursor?: string) {
@@ -376,6 +445,20 @@ export function createCamCatApiClient({ baseUrl, userId, fetchImpl = fetch }: Cl
       );
     },
 
+    dispatchAgentAction(editingSessionId: string, baseVersion: number, instruction: string) {
+      return json<Omit<AgentDispatchDto, "session" | "job"> & {session: EditingSessionResponse; job?: JobResponse | null}>(
+        `/api/v1/editing/sessions/${encodeURIComponent(editingSessionId)}/agent/dispatch`,
+        "POST", {base_version: baseVersion, instruction},
+      );
+    },
+
+    prepareLocalizationSource(editingSessionId: string, baseVersion: number) {
+      return json<EditingSessionResponse>(
+        `/api/v1/editing/sessions/${encodeURIComponent(editingSessionId)}/localization/prepare`,
+        "POST", {base_version: baseVersion},
+      );
+    },
+
     async runEditingAgentStream(
       editingSessionId: string,
       baseVersion: number,
@@ -383,6 +466,7 @@ export function createCamCatApiClient({ baseUrl, userId, fetchImpl = fetch }: Cl
       onEvent: (event: AgentProgressEvent) => void,
       queryImageBase64?: string,
       topK = 12,
+      afterEdit?: AfterEditLocalization | null,
     ) {
       const path = `/api/v1/editing/sessions/${encodeURIComponent(editingSessionId)}/agent/stream`;
       const response = await fetchImpl(`${normalizedBaseUrl}${path}`, {
@@ -393,6 +477,7 @@ export function createCamCatApiClient({ baseUrl, userId, fetchImpl = fetch }: Cl
           instruction,
           query_image_base64: queryImageBase64,
           top_k: topK,
+          after_edit: afterEdit ?? undefined,
         }),
       });
       if (!response.ok) {
@@ -403,6 +488,9 @@ export function createCamCatApiClient({ baseUrl, userId, fetchImpl = fetch }: Cl
       let completed: EditingSessionResponse | undefined;
       let agentRun: AgenticSearchResponse | undefined;
       let graphRunId: string | undefined;
+      let localizationJobId: string | undefined;
+      let renderJobId: string | undefined;
+      let failure: AgentProgressEvent | undefined;
       let lastEventId = -1;
       try {
         for await (const event of parseServerSentEvents(response.body)) {
@@ -411,13 +499,18 @@ export function createCamCatApiClient({ baseUrl, userId, fetchImpl = fetch }: Cl
           const progress = { event: event.event, ...JSON.parse(event.data) } as AgentProgressEvent;
           graphRunId = progress.graph_run_id ?? graphRunId;
           onEvent(progress);
-          if (progress.event === "failed") throw new Error(progress.message);
+          if (progress.event === "failed") {
+            failure = progress;
+            break;
+          }
           if (progress.event === "completed") {
             completed = progress.session;
             agentRun = progress.agent_run;
+            localizationJobId = progress.localization_job_id;
+            renderJobId = progress.render_job_id;
           }
         }
-        if (!completed) throw new Error("Agent 进度流提前中断");
+        if (!completed && !failure) throw new Error("Agent 进度流提前中断");
       } catch (error) {
         if (!graphRunId) throw error;
         try {
@@ -439,12 +532,14 @@ export function createCamCatApiClient({ baseUrl, userId, fetchImpl = fetch }: Cl
           // Polling below remains the recovery source of truth when event replay also disconnects.
         }
         for (let attempt = 0; attempt < 120; attempt += 1) {
-          const run = await requestJson<{ status: string; editing_session_id?: string }>(
+          const run = await requestJson<{ status: string; editing_session_id?: string; state?: {localization_job_id?: string; render_job_id?: string}; error?: string }>(
             `/api/v1/graph-runs/${encodeURIComponent(graphRunId)}`,
             { method: "GET" },
           );
-          if (run.status === "failed") throw error;
+          if (run.status === "failed") throw new Error(run.error || (error instanceof Error ? error.message : String(error)));
           if (run.status === "succeeded" && run.editing_session_id) {
+            localizationJobId = run.state?.localization_job_id;
+            renderJobId = run.state?.render_job_id;
             completed = await requestJson<EditingSessionResponse>(
               `/api/v1/editing/sessions/${encodeURIComponent(run.editing_session_id)}`,
               { method: "GET" },
@@ -458,9 +553,11 @@ export function createCamCatApiClient({ baseUrl, userId, fetchImpl = fetch }: Cl
           await new Promise((resolve) => setTimeout(resolve, 1000));
         }
       }
+      if (failure) throw new Error(failure.message);
       if (!completed) throw new Error("Agent 进度流在返回剪辑状态前中断");
       if (!agentRun) throw new Error("Agent 进度流未返回本轮检索证据");
-      return { session: completed, agentRun };
+      if (afterEdit && !localizationJobId) throw new Error("剪辑已结束，但未取得后续译制任务，请刷新查看当前版本");
+      return { session: completed, agentRun, localizationJobId, renderJobId };
     },
 
     rollbackEditingSession(editingSessionId: string, baseVersion: number, targetVersion: number) {
@@ -524,6 +621,7 @@ export async function runSearchAndPlan(
   api: SearchAndPlanApi,
   options: {
     query: string;
+    afterEdit?: AfterEditLocalization | null;
     uploadedVideoId?: string;
     sourceJobId?: string;
     projectId?: string;
@@ -535,7 +633,7 @@ export async function runSearchAndPlan(
   },
 ) {
   const sourceVideoId = options.uploadedVideoId;
-  if (!sourceVideoId && !options.sourceJobId && !options.currentSession) {
+  if (!sourceVideoId && !options.sourceJobId && !options.currentSession && !options.projectId) {
     throw new Error("请先上传一个或多个用户原片。");
   }
 
@@ -550,8 +648,9 @@ export async function runSearchAndPlan(
     options.onAgentEvent ?? (() => undefined),
     options.queryImageBase64,
     options.topK ?? 8,
+    options.afterEdit,
   );
-  return { agentRun: completed.agentRun, editingSession: completed.session };
+  return { agentRun: completed.agentRun, editingSession: completed.session, localizationJobId: completed.localizationJobId, renderJobId: completed.renderJobId };
 }
 
 export async function* parseServerSentEvents(
@@ -605,7 +704,7 @@ export function mapAgenticRunToWorkspace(run: AgenticSearchResponse): WorkspaceR
     trace: (run.node_trace ?? []).map((item, index) => ({
       time: index === 0 ? "now" : `+${index}`,
       name: item.node_name ?? item.name ?? `node_${index + 1}`,
-      status: item.status === "running" ? "running" : "done",
+      status: item.status === "failed" ? "failed" : item.status === "running" ? "running" : "done",
       elapsed:
         typeof item.duration_ms === "number"
           ? `${Math.round(item.duration_ms)}ms`

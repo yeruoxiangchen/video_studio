@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
-import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 from camcat.rendering.backend import RenderResult
 from camcat.rendering.build import RenderBuild, verify_materialized_sources, verify_render_build
 from camcat.rendering.materialization import MaterializedSources
+from camcat.rendering.process import EncoderFailed, run_encoder
+from camcat.timeline.frames import round_ratio
+from camcat.timeline.schemas import CompiledTimelineV2, RenderProfile
 
 
 class FFmpegRenderError(RuntimeError):
@@ -14,10 +17,17 @@ class FFmpegRenderError(RuntimeError):
 
 
 class FFmpegRenderer:
-    VERSION = "camcat-ffmpeg-renderer/v2"
+    VERSION = "camcat-ffmpeg-renderer/v2-localization-4"
 
     def render(
-        self, build: RenderBuild, sources: MaterializedSources, output: Path
+        self,
+        build: RenderBuild,
+        sources: MaterializedSources,
+        output: Path,
+        *,
+        heartbeat: Callable[[], None] | None = None,
+        timeout_seconds: float = 900,
+        edit_dir: Path | None = None,
     ) -> RenderResult:
         build = verify_render_build(build.root)
         verify_materialized_sources(build, sources)
@@ -55,7 +65,9 @@ class FFmpegRenderer:
                 f"scale={timeline.canvas.width}:{timeline.canvas.height}:force_original_aspect_ratio=increase,"
                 f"crop={timeline.canvas.width}:{timeline.canvas.height},"
                 f"eq=contrast={profile.color_contrast:.10g}:saturation={profile.color_saturation:.10g}:gamma={profile.color_gamma:.10g},"
-                f"setsar=1,fps={fps},format=rgba"
+                f"setsar=1,fps={fps},"
+                f"tpad=stop_mode=clone:stop={segment.render_duration_frames},"
+                f"trim=end_frame={segment.render_duration_frames},format=rgba"
             )
             if transform.scale_x != 1 or transform.scale_y != 1:
                 chain += f",scale=iw*{transform.scale_x:.10g}:ih*{transform.scale_y:.10g}"
@@ -97,7 +109,7 @@ class FFmpegRenderer:
             if sources[segment.source_id].ref.audio_codec:
                 filters.append(
                     f"[{input_index}:a:0]atrim=start={visible_start:.6f}:duration={visible_duration:.6f},"
-                    f"asetpts=PTS-STARTPTS,{_atempo(segment.speed)},aresample={profile.audio_sample_rate},"
+                    f"asetpts=PTS-STARTPTS,{_atempo(segment.speed)},volume={segment.audio_volume:.10g},aresample={profile.audio_sample_rate},"
                     f"aformat=channel_layouts={audio_layout},apad,atrim=duration={target_duration:.6f}[pa{index}]"
                 )
             else:
@@ -139,7 +151,9 @@ class FFmpegRenderer:
                 label = f"ov{track_index}_{segment_index}"
                 chain = (
                     f"[{input_index}:v:0]trim=start={start:.6f}:duration={duration:.6f},"
-                    f"setpts=(PTS-STARTPTS)/{segment.speed:.10g},fps={fps},format=rgba,"
+                    f"setpts=(PTS-STARTPTS)/{segment.speed:.10g},fps={fps},"
+                    f"tpad=stop_mode=clone:stop={segment.timeline_duration_frames},"
+                    f"trim=end_frame={segment.timeline_duration_frames},format=rgba,"
                     f"scale=iw*{transform.scale_x:.10g}:ih*{transform.scale_y:.10g}"
                 )
                 if transform.rotation:
@@ -159,6 +173,10 @@ class FFmpegRenderer:
                 )
                 current_video = out
 
+        if edit_dir is not None:
+            # Split after compositing, before captions, so the editor can change the text.
+            filters.append(f"[{current_video}]split=2[edit_video][preview_video]")
+            current_video = "preview_video"
         if timeline.text_tracks and profile.burn_subtitles:
             ass = _escape_filter_path(build.root / "captions.ass")
             filters.append(f"[{current_video}]ass='{ass}'[vtext]")
@@ -168,9 +186,15 @@ class FFmpegRenderer:
         for index in range(1, len(audio_labels)):
             filters.append(f"[{current_audio}][{audio_labels[index]}]concat=n=2:v=0:a=1[ad{index}]")
             current_audio = f"ad{index}"
+        stem_inputs: list[list[str]] = [[current_audio]]
+        if edit_dir is not None:
+            filters.append(f"[{current_audio}]asplit=2[original_mix][original_stem]")
+            current_audio = "original_mix"
+            stem_inputs[0] = ["original_stem"]
         mix_labels = [f"[{current_audio}]"]
         cue_index = 0
         for audio_track in timeline.audio_tracks:
+            lane: list[str] = []
             for audio_segment in audio_track.segments:
                 input_index = add_input(audio_segment.source_id, loop=audio_segment.loop)
                 start = audio_segment.source_start_us / 1_000_000
@@ -198,10 +222,16 @@ class FFmpegRenderer:
                 if audio_segment.fade_out_frames:
                     fade = audio_segment.fade_out_frames * fps_den / fps_num
                     chain += f",afade=t=out:st={max(0.0, target_duration - fade):.9f}:d={fade:.9f}"
-                chain += f",adelay={delays}[cue{cue_index}]"
+                chain += f",adelay={delays}"
+                if edit_dir is not None:
+                    chain += f",asplit=2[stem_cue{cue_index}]"
+                    lane.append(f"stem_cue{cue_index}")
+                chain += f"[cue{cue_index}]"
                 filters.append(chain)
                 mix_labels.append(f"[cue{cue_index}]")
                 cue_index += 1
+            if lane:
+                stem_inputs.append(lane)
         if cue_index:
             filters.append(
                 f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0[amix]"
@@ -213,6 +243,9 @@ class FFmpegRenderer:
             )
             current_audio = "aout"
 
+        extras: list[str] = []
+        if edit_dir is not None:
+            extras = _edit_outputs(edit_dir, timeline, profile, filters, stem_inputs)
         output.parent.mkdir(parents=True, exist_ok=True)
         args += [
             "-filter_complex",
@@ -221,6 +254,10 @@ class FFmpegRenderer:
             f"[{current_video}]",
             "-map",
             f"[{current_audio}]",
+            "-r",
+            fps,
+            "-fps_mode",
+            "cfr",
             "-frames:v",
             str(timeline.frame_count),
             "-c:v",
@@ -241,16 +278,99 @@ class FFmpegRenderer:
             "+faststart",
             str(output),
         ]
+        args.extend(extras)
         (output.parent / "renderer-command.json").write_text(
             json.dumps(args, ensure_ascii=False), encoding="utf-8"
         )
-        result = subprocess.run(args, capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            (output.parent / "renderer-stderr.log").write_text(
-                result.stderr[-1_000_000:], encoding="utf-8"
+        error_log = output.parent / "renderer-stderr.log"
+        try:
+            run_encoder(
+                args,
+                stderr=error_log,
+                record=output.parent / "renderer-process.json",
+                heartbeat=heartbeat,
+                timeout_seconds=timeout_seconds,
             )
-            raise FFmpegRenderError(f"FFmpeg render failed: {result.stderr[-4000:]}")
+        except EncoderFailed as error:
+            output.unlink(missing_ok=True)
+            with error_log.open("rb") as stream:
+                stream.seek(max(0, error_log.stat().st_size - 4000))
+                details = stream.read().decode("utf-8", errors="replace")
+            raise FFmpegRenderError(f"FFmpeg render failed: {details}") from error
+        except BaseException:
+            output.unlink(missing_ok=True)
+            raise
         return RenderResult(output=output, renderer=self.VERSION, command=args)
+
+
+def _edit_outputs(
+    root: Path,
+    timeline: CompiledTimelineV2,
+    profile: RenderProfile,
+    filters: list[str],
+    lanes: list[list[str]],
+) -> list[str]:
+    """Emit intraframe video cuts and sample-aligned PCM stems in the same encode."""
+    fps = timeline.canvas
+    samples = round_ratio(
+        timeline.frame_count * fps.fps_den * profile.audio_sample_rate, fps.fps_num
+    )
+    cuts = [str(s.timeline_start_frame) for s in timeline.video_tracks[0].segments[1:]]
+    args = [
+        "-map",
+        "[edit_video]",
+        "-an",
+        "-c:v",
+        "prores_ks",
+        "-pix_fmt",
+        "yuv422p10le",
+        "-profile:v",
+        "1",
+        "-threads:v",
+        "2",
+        "-r",
+        f"{fps.fps_num}/{fps.fps_den}",
+        "-fps_mode",
+        "cfr",
+        "-frames:v",
+        str(timeline.frame_count),
+        "-map_metadata",
+        "-1",
+    ]
+    if cuts:
+        args.extend(
+            [
+                "-f",
+                "segment",
+                "-segment_frames",
+                ",".join(cuts),
+                "-reset_timestamps",
+                "1",
+                str(root / "shot-%04d.mov"),
+            ]
+        )
+    else:
+        args.append(str(root / "shot-0000.mov"))
+    for index, labels in enumerate(lanes):
+        chain = "".join(f"[{name}]" for name in labels)
+        if len(labels) > 1:
+            chain += f"amix=inputs={len(labels)}:duration=longest:normalize=0,"
+        filters.append(
+            f"{chain}aresample={profile.audio_sample_rate},apad,atrim=end_sample={samples}"
+            f"[stem{index}]"
+        )
+        args.extend(
+            [
+                "-map",
+                f"[stem{index}]",
+                "-c:a",
+                "pcm_s24le",
+                "-map_metadata",
+                "-1",
+                str(root / f"audio-{index:02d}.wav"),
+            ]
+        )
+    return args
 
 
 def _atempo(speed: float) -> str:

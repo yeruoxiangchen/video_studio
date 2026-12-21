@@ -119,6 +119,7 @@ class CreateEditingSessionRequest(BaseModel):
 
 
 class EditingSessionResponse(BaseModel):
+    render_job_id: UUID | None = None
     editing_session_id: UUID
     state_version: int
     state: EditingProjectV2

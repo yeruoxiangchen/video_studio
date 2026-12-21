@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {combineEvidence, workflowPresentation} from "./src/workflowPresentation";
 import {
   Activity,
   ArrowUp,
@@ -7,6 +8,8 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
+  CircleAlert,
   CircleDot,
   Clock3,
   Download,
@@ -20,20 +23,18 @@ import {
   Mic,
   MoreHorizontal,
   PanelRight,
+  Pause,
   Play,
   Plus,
   Scissors,
   Search,
   Settings,
-  Share2,
   SkipBack,
   SkipForward,
   Sparkles,
   StepBack,
   StepForward,
   Upload,
-  User,
-  Volume2,
 } from "lucide-react";
 import {
   createCamCatApiClient,
@@ -53,8 +54,12 @@ import {
   type WorkspaceTraceRow,
 } from "./src/camcatApi";
 import type { AudioTrack, TextTrack, VideoTrack } from "./src/generated/api";
+import LocalizationPanel from "./src/LocalizationPanel";
+import {previewMedia, selectPrimaryVideoSegments, selectSourceMedia, sessionSourceUrl} from "./src/previewMedia";
+import type {OriginalClip} from "./src/originalAudioReview";
 
 type EvidenceKind = "video" | "doc" | "image";
+type EvidenceSelection = {id: string; version?: number; click: number};
 
 type EvidenceItem = {
   id: string;
@@ -89,18 +94,10 @@ function selectVideoTracks(session?: EditingSessionResponse): VideoTrack[] {
   return selectTracks(session).filter((track): track is VideoTrack => track.type === "video");
 }
 
-function selectPrimaryVideoSegments(session?: EditingSessionResponse) {
-  return selectVideoTracks(session)[0]?.segments ?? [];
-}
-
 function selectTextSegments(session?: EditingSessionResponse) {
   return selectTracks(session)
     .filter((track): track is TextTrack => track.type === "text")
     .flatMap((track) => track.segments ?? []);
-}
-
-function selectSourceMedia(session?: EditingSessionResponse): SourceUploadResponse["media"] {
-  return (session?.state.metadata?.source_media ?? []) as SourceUploadResponse["media"];
 }
 
 function canvasRatio(session?: EditingSessionResponse) {
@@ -124,7 +121,13 @@ function semanticDurationSeconds(session?: EditingSessionResponse): number {
 type WorkspaceStatus = "idle" | "uploading" | "searching" | "rendering" | "ready" | "error";
 export type ProductPage = "editing" | "processing" | "render";
 
+type StudioPanel = "media" | "editor" | "assistant";
+const panels = {media: "素材与记录", editor: "画面与时间线", assistant: "剪辑助手"} as const;
 type WorkspaceController = {
+  panel: StudioPanel;
+  setPanel: (panel: StudioPanel) => void;
+  focusAssistant: () => void;
+  api: ReturnType<typeof createCamCatApiClient>;
   apiBase: string;
   query: string;
   setQuery: (value: string) => void;
@@ -149,7 +152,7 @@ type WorkspaceController = {
   evidence: EvidenceItem[];
   traceRows: WorkspaceTraceRow[];
   canRender: boolean;
-  selectedEvidenceId?: string;
+  evidenceSelection?: EvidenceSelection;
   handleSelectEvidence: (item: EvidenceItem) => void;
   handleUpload: (files: File[]) => Promise<void>;
   handleSearch: () => Promise<void>;
@@ -157,6 +160,7 @@ type WorkspaceController = {
   handleQueryImage: (file: File) => Promise<void>;
   handleRollback: () => Promise<void>;
   handleRefreshSession: () => Promise<void>;
+  handleLocalizedRenderReady: (job: JobResponse) => void;
   handleReorderClip: (sourceId: string, targetId: string) => Promise<void>;
   handleTrimClip: (clipId: string) => Promise<void>;
   handleSplitClip: (clipId: string) => Promise<void>;
@@ -171,18 +175,12 @@ type WorkspaceController = {
 
 const workflowSteps = ["Ingest", "Understand", "Plan", "Edit", "Render", "Review", "Export"];
 
-const waveform = [
-  18, 32, 54, 41, 24, 46, 68, 76, 44, 30, 52, 72, 84, 60, 38, 24, 42, 58, 78,
-  88, 70, 45, 28, 36, 62, 80, 90, 66, 48, 34, 22, 40, 64, 82, 74, 56, 32, 26,
-  44, 72, 86, 68, 50, 30, 24, 38, 60, 78, 92, 74, 52, 34, 28, 46, 66, 80, 62,
-  42, 25, 35, 58, 74, 86, 70, 44, 30, 22, 40, 62, 76, 58, 36, 26, 44, 64, 82,
-  76, 54, 32, 24, 36, 56, 70, 60, 42, 28, 22, 34, 48,
-];
 
 export type CamCatWorkspacePageProps = {
   project?: ProjectResponse;
   initialSession?: EditingSessionResponse;
   initialPage?: ProductPage;
+  initialInstruction?: string;
   onBack?: () => void;
 };
 
@@ -192,19 +190,27 @@ export default function CamCatWorkspacePage(props: CamCatWorkspacePageProps) {
   return <AppShell workspace={workspace} />;
 }
 
-function useWorkspaceController({ project, initialSession, initialPage = "editing", onBack }: CamCatWorkspacePageProps): WorkspaceController {
+function useWorkspaceController({
+  project,
+  initialSession,
+  initialPage = "editing",
+  initialInstruction,
+  onBack,
+}: CamCatWorkspacePageProps): WorkspaceController {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
   const apiBase = env.VITE_CAMCAT_API_BASE || "";
   const userId = env.VITE_CAMCAT_USER_ID ?? "camcat-local-user";
   const api = useMemo(() => createCamCatApiClient({ baseUrl: apiBase, userId }), [apiBase, userId]);
   const draftKey = `camcat:draft:${userId}:${project?.project_id ?? "new"}:${initialSession?.editing_session_id ?? "new"}`;
   const [query, updateQuery] = useState(() => {
+    if (initialInstruction) return initialInstruction;
     try { return sessionStorage.getItem(draftKey) ?? ""; } catch { return ""; }
   });
   function setQuery(value: string) {
     updateQuery(value);
     try { sessionStorage.setItem(draftKey, value); } catch { /* Editing still works without storage. */ }
   }
+  const initialSubmission = useRef(Boolean(initialInstruction));
   const searchInFlight = useRef(false);
   const [status, setStatus] = useState<WorkspaceStatus>("idle");
   const [error, setError] = useState<string>();
@@ -214,7 +220,7 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
   const [analysisMode, setAnalysisMode] = useState<"keyframes" | "per-second">("keyframes");
   const initialSourceMedia = selectSourceMedia(initialSession);
   const initialSourceSegments = (initialSession?.state.metadata?.source_segments ?? []) as Array<Record<string, unknown>>;
-  const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | undefined>(initialSourceMedia[0]?.media_id);
+  const [pickedEvidence, setPickedEvidence] = useState<EvidenceSelection>();
   const [uploadedVideo, setUploadedVideo] = useState<UploadedVideoResponse | undefined>(() => {
     const first = initialSourceMedia[0];
     if (!first) return undefined;
@@ -233,34 +239,60 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
   const [renderResult, setRenderResult] = useState<RenderJobResponse>();
   const [activeJob, setActiveJob] = useState<JobResponse>();
   const [page, setPage] = useState<ProductPage>(initialPage);
+  const [panel, setPanel] = useState<StudioPanel>("editor");
+  function focusAssistant() {
+    setPage("editing");
+    setPanel("assistant");
+    requestAnimationFrame(() => document.getElementById("agent-query")?.focus());
+  }
   const [editingSession, setEditingSession] = useState<EditingSessionResponse | undefined>(initialSession);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  useEffect(() => {
+    const id = initialSession?.editing_session_id;
+    const version = initialSession?.state_version;
+    if (!id || !version || editingSession?.state_version !== version) return;
+    let closed = false;
+    void (async () => {
+      const current = await api.getEditingSession(id);
+      if (closed || searchInFlight.current || current.state_version !== version || !current.render_job_id) return;
+      const job = await waitForJob(api.getJob, current.render_job_id, {
+        onProgress: progress => {
+          if (!closed && !searchInFlight.current) setActiveJob(progress);
+        },
+      });
+      if (!closed && !searchInFlight.current && job.result?.state_version === version) setRenderResult(job);
+    })().catch(() => { /* Opening the timeline still works if a previous export failed. */ });
+    return () => { closed = true; };
+  }, [api, initialSession?.editing_session_id, initialSession?.state_version, editingSession?.state_version]);
   const [queryImageBase64, setQueryImageBase64] = useState<string>();
   const [queryImageName, setQueryImageName] = useState<string>();
 
   const runView = useMemo(() => (agentRun ? mapAgenticRunToWorkspace(agentRun) : undefined), [agentRun]);
+  const evidenceSelection = pickedEvidence?.version === editingSession?.state_version ? pickedEvidence : undefined;
   const evidence = useMemo<EvidenceItem[]>(() => {
-    const sourceMedia = sourceUpload?.media ?? selectSourceMedia(editingSession);
+    const savedMedia = selectSourceMedia(editingSession);
+    const sourceMedia = savedMedia.length ? savedMedia : sourceUpload?.media ?? [];
     const uploadedEvidence: EvidenceItem[] = sourceMedia.length
       ? sourceMedia.map((media, index) => ({
           id: media.media_id,
           title: media.filename,
           meta: `用户原片 ${index + 1}/${sourceMedia.length} · 临时保留 4 小时`,
           kind: "video" as const,
-          active: selectedEvidenceId
-            ? selectedEvidenceId === media.media_id
-            : !runView?.evidence.length && index === 0,
           sourceVideoUrl: media.playback_url,
         }))
       : [];
 
-    return runView?.evidence.length
-      ? (runView.evidence as EvidenceItem[]).map((item, index) => ({
-          ...item,
-          active: selectedEvidenceId ? item.id === selectedEvidenceId : index === 0,
-        }))
-      : uploadedEvidence;
-  }, [editingSession?.state.metadata, runView, selectedEvidenceId, sourceUpload]);
+    const savedCutaways: EvidenceItem[] = [];
+    for (const ref of editingSession?.state.sources ?? []) {
+      if ((ref.origin === "licensed_library" || ref.origin === "generated_video") && typeof ref.metadata?.playback_url === "string") {
+        savedCutaways.push({id: ref.source_id, title: String(ref.metadata.filename ?? "资料画面"),
+          meta: ref.origin === "generated_video" ? "AI 生成 · 已用于当前剪辑" : "素材库 · 已用于当前剪辑",
+          kind: "video", sourceVideoUrl: ref.metadata.playback_url});
+      }
+    }
+    return combineEvidence(uploadedEvidence, [...(runView?.evidence ?? []) as EvidenceItem[], ...savedCutaways],
+      evidenceSelection?.id ?? selectPrimaryVideoSegments(editingSession)[0]?.source_id);
+  }, [editingSession, runView, evidenceSelection, sourceUpload]);
 
   const traceRows = useMemo<WorkspaceTraceRow[]>(() => {
     const rows = runView?.trace.length ? runView.trace : [];
@@ -307,6 +339,10 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
       const analyzedMedia = (analysis.result?.source_media as SourceUploadResponse["media"] | undefined) ?? result.media;
       const completedUpload = { ...result, status: "succeeded", media: analyzedMedia };
       setSourceUpload(completedUpload);
+      const session = await api.createEditingSession(undefined, query.trim() || "原片剪辑与译制", result.job_id, project?.project_id);
+      setEditingSession(session);
+      setAgentRun(undefined);
+      setAuditEvents([]);
       const first = analyzedMedia[0];
       const completed: UploadedVideoResponse = {
         video_id: first.media_id,
@@ -317,7 +353,7 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
         playback_url: first.playback_url,
       };
       setUploadedVideo(completed);
-      setSelectedEvidenceId(first.media_id);
+      setPickedEvidence(undefined);
       setProgress(1);
       setProgressLabel(`已分析 ${completed.segment_count} 个原片镜头；未写入素材库或向量库`);
       setStatus("ready");
@@ -325,6 +361,25 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
       setError(errorMessage(caught));
       setStatus("error");
     }
+  }
+
+  async function followLocalization(sessionId: string, firstJob: JobResponse) {
+    let job = firstJob;
+    while (true) {
+      setActiveJob(job);
+      const completed = await waitForJob(api.getJob, job.job_id, {onProgress: current => {
+        setActiveJob(current); setProgress(current.progress);
+        setProgressLabel(`${current.kind === "translate_subtitles" ? "正在翻译字幕" : "正在生成配音"} · ${Math.round(current.progress * 100)}%`);
+      }});
+      const next = completed.result?.next_job_id;
+      if (typeof next !== "string") break;
+      job = await api.getJob(next);
+    }
+    const updated = await api.getEditingSession(sessionId);
+    setEditingSession(updated);
+    setAuditEvents((await api.getEditingSessionAudit(updated.editing_session_id)).items);
+    setProgressLabel("译制草稿已写入时间线。打开“译制”可试听、校订并确认交付审校。");
+    setStatus("ready");
   }
 
   async function handleSearch() {
@@ -345,11 +400,37 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
       setProgress(undefined);
       setLiveTraceRows([]);
       setProgressLabel("正在理解发布目标与叙事意图");
+      let session = editingSession;
+      let editInstruction = trimmedQuery;
+      let afterEdit: Awaited<ReturnType<typeof api.dispatchAgentAction>>["after_edit"];
+      if (!session && sourceUpload) {
+        session = await api.createEditingSession(undefined, trimmedQuery, sourceUpload.job_id, project?.project_id);
+        setEditingSession(session);
+      }
+      if (session) {
+        const dispatched = await api.dispatchAgentAction(session.editing_session_id, session.state_version, trimmedQuery);
+        setEditingSession(dispatched.session);
+        if (dispatched.action === "clarify") {
+          setProgressLabel(dispatched.message || "请说明目标语言，以及需要翻译还是翻译并配音。");
+          setStatus("ready");
+          return;
+        }
+        if (dispatched.job) {
+          setAgentRun(undefined);
+          setProgressLabel(dispatched.message);
+          await followLocalization(session.editing_session_id, dispatched.job);
+          return;
+        }
+        editInstruction = dispatched.edit_instruction || trimmedQuery;
+        afterEdit = dispatched.after_edit;
+        if (afterEdit) setProgressLabel(dispatched.message);
+      }
       const result = await runSearchAndPlan(api, {
-        query: trimmedQuery,
+        query: editInstruction,
+        afterEdit,
         sourceJobId: sourceUpload?.job_id,
         projectId: project?.project_id,
-        currentSession: editingSession,
+        currentSession: session,
         onSessionCreated: setEditingSession,
         queryImageBase64,
         topK: searchDepth === "deep" ? 16 : 8,
@@ -361,7 +442,7 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
               {
                 time: "now",
                 name: event.node!,
-                status: event.status === "completed" ? "done" : "running",
+                status: event.status === "failed" ? "failed" : event.status === "completed" ? "done" : "running",
                 elapsed: event.duration_ms ? `${Math.round(event.duration_ms)}ms` : undefined,
               },
             ]);
@@ -370,9 +451,16 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
       });
       setAgentRun(result.agentRun);
       setEditingSession(result.editingSession);
+      if (result.localizationJobId) {
+        await followLocalization(result.editingSession.editing_session_id, await api.getJob(result.localizationJobId));
+        return;
+      }
       const audit = await api.getEditingSessionAudit(result.editingSession.editing_session_id);
       setAuditEvents(audit.items);
-      setSelectedEvidenceId(result.agentRun.ranked_segments?.[0]?.segment_id);
+      if (result.renderJobId) {
+        await followRender(result.renderJobId);
+        return;
+      }
       setProgressLabel("剪辑领域命令已持久化为新版本");
       setStatus("ready");
     } catch (caught) {
@@ -382,6 +470,12 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
       searchInFlight.current = false;
     }
   }
+
+  useEffect(() => {
+    if (!initialSubmission.current) return;
+    initialSubmission.current = false;
+    void handleSearch();
+  }, [handleSearch]);
 
   async function handleRender() {
     const selectedSegment = runView?.selectedSegment;
@@ -411,23 +505,33 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
         session = completed.session;
         setAgentRun(completed.agentRun);
         setEditingSession(session);
+        if (completed.renderJobId) {
+          await followRender(completed.renderJobId);
+          return;
+        }
       }
       const queued = await api.renderEditingSession(session.editing_session_id, session.state_version);
       setActiveJob(queued);
-      const result = await waitForJob(api.getJob, queued.job_id, {
-        onProgress: (job) => {
-          setActiveJob(job);
-          setProgress(job.progress);
-          setProgressLabel(renderCheckpointLabel(job));
-        },
-      });
-      setRenderResult(result);
-      setProgressLabel("成片已通过完整解码和时间线验证，等待内容质量确认");
-      setStatus("ready");
+      await followRender(queued.job_id);
     } catch (caught) {
       setError(errorMessage(caught));
       setStatus("error");
     }
+  }
+
+  async function followRender(jobId: string) {
+    setStatus("rendering");
+    const result = await waitForJob(api.getJob, jobId, {
+      onProgress: job => {
+        setActiveJob(job);
+        setProgress(job.progress);
+        setProgressLabel(renderCheckpointLabel(job));
+      },
+    });
+    setActiveJob(result);
+    setRenderResult(result);
+    setProgressLabel("成片已通过完整解码和时间线验证，可以预览或下载。");
+    setStatus("ready");
   }
 
   async function handleCancelJob() {
@@ -476,9 +580,10 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
     setError(undefined);
   }
 
-  async function handleRefreshSession() {
+  const handleRefreshSession = useCallback(async () => {
     if (!editingSession) return;
-    setStatus("searching");
+    const agentBusy = searchInFlight.current;
+    if (!agentBusy) setStatus("searching");
     try {
       const current = await api.getEditingSession(editingSession.editing_session_id);
       if (current.state_version !== editingSession.state_version) {
@@ -488,13 +593,15 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
       setEditingSession(current);
       setAuditEvents((await api.getEditingSessionAudit(current.editing_session_id)).items);
       setError(undefined);
-      setProgressLabel("已加载最新版本，输入内容已保留，请确认后重新发送。");
-      setStatus("ready");
+      if (!agentBusy) {
+        setProgressLabel("已加载最新版本，草稿修改已保留。");
+        setStatus("ready");
+      }
     } catch (caught) {
       setError(errorMessage(caught));
       setStatus("error");
     }
-  }
+  }, [api, editingSession]);
 
   async function handleRollback() {
     if (!editingSession || editingSession.state_version <= 1) return;
@@ -570,12 +677,14 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
   }
 
   function handleSelectEvidence(item: EvidenceItem) {
-    setSelectedEvidenceId(item.id);
-    document.getElementById("editor-workspace")?.scrollIntoView({ behavior: "smooth" });
+    setPickedEvidence(previous => ({id: item.id, version: editingSession?.state_version, click: (previous?.click ?? 0) + 1}));
+    setPanel("editor");
   }
 
   return {
     apiBase,
+    api,
+    panel, setPanel, focusAssistant,
     query,
     setQuery,
     status,
@@ -599,7 +708,7 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
     evidence,
     traceRows,
     canRender,
-    selectedEvidenceId,
+    evidenceSelection,
     handleSelectEvidence,
     handleUpload,
     handleSearch,
@@ -607,11 +716,12 @@ function useWorkspaceController({ project, initialSession, initialPage = "editin
     handleQueryImage,
     handleRollback,
     handleRefreshSession,
+    handleLocalizedRenderReady: setRenderResult,
     handleReorderClip,
     handleTrimClip,
     handleSplitClip,
     handleRemoveSegment,
-    showEditingPage: () => setPage("editing"),
+    showEditingPage: () => { setPanel("editor"); setPage("editing"); },
     showProcessingPage: () => setPage("processing"),
     showRenderPage: () => setPage("render"),
     handleCancelJob,
@@ -680,7 +790,7 @@ function MediaProcessingPage({ workspace }: { workspace: WorkspaceController }) 
   ];
 
   return (
-    <ProductPageFrame title="媒体处理状态" subtitle={workspace.project?.name ?? "CamCat 项目"}>
+    <ProductPageFrame title="媒体处理状态" subtitle={workspace.project?.name ?? "剪辑项目"}>
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(380px,0.9fr)_minmax(460px,1.1fr)] gap-5 overflow-hidden px-8 pb-8">
         <section className="min-h-0 overflow-y-auto rounded-[20px] border border-[#272b2f] bg-[#090a0b] p-7">
           <div className="flex items-center justify-between border-b border-[#22262a] pb-5">
@@ -754,7 +864,7 @@ function RenderStatusPage({ workspace }: { workspace: WorkspaceController }) {
     ? `${output.width} × ${output.height}`
     : canvasRatio(workspace.editingSession);
   return (
-    <ProductPageFrame title="导出 / 渲染状态" subtitle={workspace.project?.name ?? "CamCat 项目"}>
+    <ProductPageFrame title="导出 / 渲染状态" subtitle={workspace.project?.name ?? "剪辑项目"}>
       <div className="min-h-0 flex-1 px-8 pb-8">
         <section className="mx-auto flex h-full max-w-[1320px] flex-col rounded-[22px] border border-[#292d31] bg-[#090a0b] p-8 shadow-[0_30px_100px_rgba(0,0,0,0.35)]">
           <div className="flex items-center justify-between border-b border-[#22262a] pb-6">
@@ -771,7 +881,7 @@ function RenderStatusPage({ workspace }: { workspace: WorkspaceController }) {
                 <div className="font-mono text-3xl font-semibold text-white">{Math.round(progress * 100)}%</div>
               </div>
               <div className="mt-7 h-3 overflow-hidden rounded-full bg-[#24282c]"><div className={`h-full rounded-full transition-all duration-500 ${failed ? "bg-[#ef4444]" : "bg-[#45d69a]"}`} style={{ width: `${progress * 100}%` }} /></div>
-              <p className="mt-4 text-[13px] text-[#929ca5]">{workspace.error ?? workspace.progressLabel ?? (job ? "正在等待 FFmpeg Worker" : "当前剪辑版本已就绪，确认后开始真实 FFmpeg 渲染")}</p>
+              <p role={failed ? "alert" : "status"} className="mt-4 text-[13px] text-[#929ca5]">{workspace.error ?? workspace.progressLabel ?? (job ? "正在等待 FFmpeg Worker" : "当前剪辑版本已就绪，确认后开始真实 FFmpeg 渲染")}</p>
               <dl className="mt-8 grid grid-cols-[110px_1fr] gap-y-5 border-t border-[#22262a] pt-7 text-[14px]">
                 <dt className="text-[#707983]">状态版本</dt><dd className="text-white">v{workspace.editingSession?.state_version ?? 1}</dd>
                 <dt className="text-[#707983]">输出画幅</dt><dd className="text-white">{resolution}</dd>
@@ -792,7 +902,7 @@ function RenderStatusPage({ workspace }: { workspace: WorkspaceController }) {
             <div className="flex min-h-0 flex-col">
               <div className="mb-3 text-[13px] text-[#8f99a3]">成片预览</div>
               <div className="grid min-h-[360px] flex-1 place-items-center overflow-hidden rounded-[18px] border border-[#282d31] bg-black">
-                {outputUrl ? <video data-testid="render-output-video" src={outputUrl} controls playsInline className="h-full max-h-[560px] w-full object-contain" /> : <div className="flex flex-col items-center gap-4 text-[#66707a]"><Loader2 className="h-10 w-10 animate-spin" /><span>{failed ? "未生成可播放产物" : "等待真实渲染产物"}</span></div>}
+                {outputUrl ? <video data-testid="render-output-video" src={previewMedia(outputUrl)} controls playsInline className="h-full max-h-[560px] w-full object-contain" /> : <div className="flex flex-col items-center gap-4 text-[#66707a]"><Loader2 className="h-10 w-10 animate-spin" /><span>{failed ? "未生成可播放产物" : "等待真实渲染产物"}</span></div>}
               </div>
               <div className="mt-4 flex items-center gap-3 rounded-[14px] border border-[#272b2f] bg-[#111315] p-3">
                 <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[#8a949e]">{outputUrl ?? "成功后返回 MinIO 短时签名地址"}</span>
@@ -810,7 +920,7 @@ function RenderStatusPage({ workspace }: { workspace: WorkspaceController }) {
 function ProductPageFrame({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
   return (
     <main data-testid="product-content" className="flex min-h-0 w-full max-w-[1444px] flex-col overflow-hidden border-r border-[#1b1d1f] bg-[radial-gradient(circle_at_50%_-20%,#111820_0%,#050607_42%,#030404_100%)] text-[#c9d0d6]">
-      <div className="px-8 py-6"><div className="text-[11px] font-semibold tracking-[0.24em] text-[#65707a]">CAMCAT WORKFLOW · {subtitle}</div><div className="mt-2 text-[28px] font-semibold text-white">{title}</div></div>
+      <div className="px-8 py-6"><div className="text-[11px] font-semibold tracking-[0.24em] text-[#65707a]">{subtitle}</div><div className="mt-2 text-[28px] font-semibold text-white">{title}</div></div>
       {children}
     </main>
   );
@@ -824,16 +934,22 @@ function JobStatusBadge({ status }: { status: string }) {
 
 function AppShell({ workspace }: { workspace: WorkspaceController }) {
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[#030404] font-sans text-[12px] text-[#c9d0d6] antialiased">
+    <div className="studio-shell flex h-dvh flex-col overflow-hidden bg-[#030404] font-sans text-[12px] text-[#c9d0d6] antialiased">
       <TopHeader workspace={workspace} />
-      <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns: "96px minmax(0, 1fr)" }}>
+      <div className="studio-layout grid min-h-0 flex-1" style={{ gridTemplateColumns: "96px minmax(0, 1fr)" }}>
         <ProductRail workspace={workspace} />
         {workspace.page === "processing" ? (
           <MediaProcessingPage workspace={workspace} />
         ) : workspace.page === "render" ? (
           <RenderStatusPage workspace={workspace} />
         ) : (
-          <main className="grid min-h-0 grid-cols-[400px_minmax(600px,1fr)_540px] overflow-hidden bg-[#030404] max-[1500px]:grid-cols-[360px_minmax(560px,1fr)_500px] max-[1180px]:grid-cols-[340px_minmax(560px,1fr)]">
+          <main className="studio-panels" data-panel={workspace.panel}>
+            <div className="mobile-panels" role="group" aria-label="工作区">
+              {(Object.keys(panels) as StudioPanel[]).map(panel =>
+                <button key={panel} type="button" aria-pressed={workspace.panel === panel} onClick={() => workspace.setPanel(panel)}>
+                  {panels[panel]}
+                </button>)}
+            </div>
             <EvidencePanel workspace={workspace} />
             <EditorWorkspace workspace={workspace} />
             <AgentChatPanel workspace={workspace} />
@@ -845,106 +961,37 @@ function AppShell({ workspace }: { workspace: WorkspaceController }) {
 }
 
 function TopHeader({ workspace }: { workspace: WorkspaceController }) {
-  const [shareLabel, setShareLabel] = useState("Share");
-  const busy = workspace.status === "uploading" || workspace.status === "searching" || workspace.status === "rendering";
-  const savedLabel =
-    workspace.status === "ready"
-      ? "Backend synced"
-      : workspace.status === "error"
-        ? "Needs attention"
-        : "Not started";
+  const busy = ["uploading", "searching", "rendering"].includes(workspace.status);
+  const stateLabels = { idle: "等待输入", uploading: "处理原片", searching: "处理需求", rendering: "正在渲染", ready: "已就绪", error: "需要处理" };
+  const savedLabel = busy || workspace.error ? stateLabels[workspace.status]
+    : workspace.renderResult?.status === "succeeded" ? "已导出"
+    : workspace.editingSession ? "已载入" : stateLabels[workspace.status];
 
   return (
-    <header data-testid="app-header" className="grid h-[72px] shrink-0 grid-cols-[minmax(360px,1fr)_420px_minmax(360px,1fr)] items-center border-b border-[#1b1d1f] bg-[#050606] px-5 shadow-[0_1px_0_rgba(255,255,255,0.02)]">
+    <header data-testid="app-header" className="studio-header">
       <div className="flex min-w-0 items-center gap-3">
         <button type="button" onClick={workspace.onBack} aria-label="返回项目列表" className="flex shrink-0 items-center gap-2 pr-2 text-white transition hover:opacity-80">
           <PixelCatLogo className="h-8 w-8" />
-          <span className="text-[26px] font-black leading-none tracking-normal">CamCat</span>
+          <span className="text-[26px] font-black leading-none tracking-normal">剪辑工作台</span>
         </button>
         <span className="h-5 w-px shrink-0 bg-[#25282b]" />
         <button
           type="button"
-          onClick={() => document.getElementById("agent-query")?.focus()}
+          onClick={workspace.focusAssistant}
           title="在 Agent 输入框中修改当前剪辑目标"
           className="flex min-w-0 max-w-[390px] items-center gap-1.5 text-left text-[12px] text-[#d7dde2] transition hover:text-white"
         >
-          <span className="truncate">{workspace.editingSession?.state.title ?? workspace.uploadedVideo?.filename ?? workspace.project?.name ?? "未命名剪辑"}</span>
+          <span className="truncate">{workspace.project?.name ?? workspace.editingSession?.state.title ?? workspace.uploadedVideo?.filename ?? "未命名剪辑"}</span>
           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#707983]" />
         </button>
-        <span className="rounded-md border border-[#25282b] bg-[#111213] px-2 py-0.5 text-[10px] text-[#a9b0b8]">
-          v{workspace.editingSession?.state_version ?? 1}
-        </span>
-        <span className={`text-[10px] ${workspace.status === "error" ? "text-[#fca5a5]" : "text-[#6b7280]"}`}>
-          {savedLabel}
-        </span>
+        {workspace.editingSession && <span className="studio-version">v{workspace.editingSession.state_version}</span>}
       </div>
-
-      <div className="flex flex-col items-center gap-2">
-        <div className="flex items-center gap-2 text-[11px] text-[#737b84]">
-          <span>Workflow</span>
-          <span className="font-medium text-[#edf1f4]">
-            {workspace.status === "idle" ? "Waiting for input" : workspace.status}
-          </span>
-        </div>
-        <div className="flex items-center">
-          {workflowSteps.map((step, index) => {
-            const completed = workflowStepCompleted(step, workspace);
-            const current = workflowStepCurrent(step, workspace);
-            return (
-              <React.Fragment key={step}>
-                <span className={`grid h-4 w-4 place-items-center rounded-full border ${
-                  completed
-                    ? "border-white/20 bg-[#f5f7f8] text-[#050606] shadow-[0_0_12px_rgba(245,247,248,0.16)]"
-                    : current
-                      ? "border-[#6cc7ff]/70 bg-[#12202a] text-[#dff5ff]"
-                      : "border-[#34383c] bg-[#0d0e0f] text-[#59616a]"
-                }`}>
-                  {completed ? <Check className="h-2.5 w-2.5 stroke-[3]" /> : <span className="h-1 w-1 rounded-full bg-current" />}
-                </span>
-                {index !== workflowSteps.length - 1 && <span className={`h-px w-9 ${completed ? "bg-[#d8dee3]/70" : "bg-[#2b3035]"}`} />}
-              </React.Fragment>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="flex items-center justify-end gap-2.5">
-        <span className="hidden max-w-[180px] truncate rounded-full border border-[#202326] bg-[#090a0b] px-2.5 py-1 font-mono text-[10px] text-[#76808a] 2xl:inline">
-          {workspace.apiBase}
-        </span>
-        <button
-          type="button"
-          onClick={async () => {
-            await copyText(window.location.href);
-            setShareLabel("Copied");
-            window.setTimeout(() => setShareLabel("Share"), 1600);
-          }}
-          className="inline-flex h-9 items-center gap-2 rounded-[10px] border border-[#25282b] bg-[#0c0d0e] px-3.5 text-[12px] font-medium text-[#dce2e7] transition hover:border-[#34383c] hover:bg-[#121314]"
-        >
-          <Share2 className="h-3.5 w-3.5" />
-          {shareLabel}
-        </button>
-        <button
-          onClick={workspace.handleRender}
-          disabled={!workspace.canRender || busy}
-          className="inline-flex h-9 items-center gap-2 rounded-[10px] bg-[#f5f7f8] px-4 text-[12px] font-semibold text-[#060707] transition hover:bg-white disabled:cursor-not-allowed disabled:bg-[#2a2d31] disabled:text-[#7b838c]"
-        >
-          {workspace.status === "rendering" ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Download className="h-3.5 w-3.5" />
-          )}
-          {workspace.status === "rendering" ? "Rendering" : "Export"}
-          <ChevronDown className="h-3.5 w-3.5 opacity-60" />
-        </button>
-        <div className="ml-2 flex h-10 items-center gap-2 rounded-full border border-[#202326] bg-[#0b0c0d] px-1.5 pr-3">
-          <span className="grid h-7 w-7 place-items-center rounded-full bg-[#151719] ring-1 ring-white/10" aria-label="CamCat user avatar">
-            <PixelCatLogo className="h-4 w-4" />
-          </span>
-          <span className="hidden text-[11px] font-medium text-[#dce2e7] xl:block">CamCat</span>
-          <span className="h-1.5 w-1.5 rounded-full bg-[#34d399] shadow-[0_0_10px_rgba(52,211,153,0.45)]" />
-        </div>
-      </div>
+      <span className="studio-state" role="status">{savedLabel}</span>
+      <button className="export-action" type="button" onClick={workspace.handleRender}
+        disabled={!workspace.canRender || busy} aria-label="导出视频">
+        {workspace.status === "rendering" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+        {workspace.status === "rendering" ? "导出中" : "导出视频"}
+      </button>
     </header>
   );
 }
@@ -999,10 +1046,10 @@ function EvidencePanel({ workspace }: { workspace: WorkspaceController }) {
     Number(Boolean(selectTextSegments(workspace.editingSession).length)) +
     Number(Boolean(workspace.renderResult?.result?.output_url));
   return (
-    <aside className="min-h-0 overflow-hidden border-r border-[#1b1d1f] bg-[#080909]">
+    <aside className="studio-media min-h-0 overflow-hidden border-r border-[#1b1d1f] bg-[#080909]">
       <div className="flex h-full flex-col overflow-y-auto px-4 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div id="evidence-section" />
-        <PanelSectionHeader title="EVIDENCE" count={visibleEvidence.length} right={<EvidenceActions videoOnly={videoOnly} onToggleVideoOnly={() => setVideoOnly((value) => !value)} />} />
+        <PanelSectionHeader title="素材" count={visibleEvidence.length} right={<EvidenceActions videoOnly={videoOnly} onToggleVideoOnly={() => setVideoOnly((value) => !value)} />} />
         <div className="space-y-3">
           {visibleEvidence.map((item) => (
             <EvidenceCard key={item.id} item={item} onSelect={() => workspace.handleSelectEvidence(item)} />
@@ -1010,21 +1057,18 @@ function EvidencePanel({ workspace }: { workspace: WorkspaceController }) {
           {!visibleEvidence.length && <EmptyPanel text="等待真实素材与任务" />}
         </div>
 
-        <div id="state-section" />
-        <PanelSectionHeader title="ROUTE / STATE" />
-        <RouteStateCard workspace={workspace} />
+        <details className="workflow-details" id="state-section">
+          <summary>处理流程</summary><RouteStateCard workspace={workspace} />
+        </details>
 
-        <div id="trace-section" />
-        <PanelSectionHeader title="TRACE" right={workspace.traceRows.length ? <LiveBadge /> : undefined} />
-        {workspace.traceRows.length ? (
+        {workspace.traceRows.length > 0 && <>
+          <PanelSectionHeader title="执行记录" count={workspace.traceRows.length} />
           <TracePanel rows={workspace.traceRows} />
-        ) : (
-          <EmptyPanel text="尚无真实节点执行记录" />
-        )}
-
-        <div id="artifacts-section" />
-        <PanelSectionHeader title="ARTIFACTS" count={artifactCount} />
-        <ArtifactsPanel workspace={workspace} />
+        </>}
+        {artifactCount > 0 && <>
+          <PanelSectionHeader title="输出文件" count={artifactCount} />
+          <ArtifactsPanel workspace={workspace} />
+        </>}
       </div>
     </aside>
   );
@@ -1050,7 +1094,7 @@ function PanelSectionHeader({
   return (
     <div className="mb-3 mt-5 first:mt-0 flex items-center justify-between">
       <div className="flex items-center gap-2">
-        <h2 className="text-[10px] font-semibold tracking-[0.2em] text-[#707983]">{title}</h2>
+        <h2 className="text-[13px] font-semibold text-[#d3dbe1]">{title}</h2>
         {count !== undefined && (
           <span className="rounded-md border border-[#24272a] bg-[#111213] px-1.5 py-0.5 text-[9px] text-[#8b949e]">
             {count}
@@ -1086,7 +1130,7 @@ function EvidenceCard({ item, onSelect }: { item: EvidenceItem; onSelect: () => 
       }`}
     >
       <div className="flex gap-3">
-        <div className="relative h-[60px] w-[110px] shrink-0 overflow-hidden rounded-[8px] border border-[#25282b] bg-[#080909]">
+        <div className="relative h-[58px] w-[36%] shrink-0 overflow-hidden rounded-[8px] border border-[#25282b] bg-[#080909]">
           {item.thumbnail ? (
             <img
               src={item.thumbnail}
@@ -1098,42 +1142,20 @@ function EvidenceCard({ item, onSelect }: { item: EvidenceItem; onSelect: () => 
               <Icon className="h-6 w-6 text-[#8b949e]" />
             </div>
           )}
-          {item.kind === "video" && (
+          {item.kind === "video" && item.thumbnail && (
             <span className="absolute bottom-1.5 right-1.5 grid h-6 w-6 place-items-center rounded-full border border-white/10 bg-black/65 text-white backdrop-blur-sm">
               <Play className="ml-0.5 h-3 w-3 fill-current" />
             </span>
           )}
         </div>
-        <div className="flex min-w-0 flex-1 flex-col justify-between py-0.5">
+        <div className="flex min-w-0 flex-1 flex-col justify-center py-0.5">
           <div>
             <div className="truncate text-[12px] font-medium text-[#f0f3f5]">{item.title}</div>
             <div className="mt-1 truncate text-[10px] text-[#78818b]">{item.meta}</div>
           </div>
-          {item.kind === "video" ? <MiniWaveform /> : <DocPreviewLines />}
         </div>
       </div>
     </button>
-  );
-}
-
-function MiniWaveform() {
-  const bars = [18, 34, 26, 48, 56, 22, 36, 50, 42, 28, 20, 44, 58, 38, 24, 32, 46, 30];
-  return (
-    <div className="mt-2 flex h-3 items-end gap-px">
-      {bars.map((height, index) => (
-        <span key={index} className="w-1 rounded-full bg-[#565f68]" style={{ height: `${height}%` }} />
-      ))}
-    </div>
-  );
-}
-
-function DocPreviewLines() {
-  return (
-    <div className="mt-2 space-y-1">
-      <span className="block h-1 rounded-full bg-[#3b424a]" />
-      <span className="block h-1 w-4/5 rounded-full bg-[#2c3238]" />
-      <span className="block h-1 w-2/3 rounded-full bg-[#242a30]" />
-    </div>
   );
 }
 
@@ -1166,7 +1188,7 @@ function RouteStateCard({ workspace }: { workspace: WorkspaceController }) {
         {workflowSteps.map((step, index) => (
           <React.Fragment key={step}>
             {index > 0 && <span aria-hidden="true" className="mt-4 min-w-2 flex-1 border-t border-dashed border-[#3a4249]" />}
-            <RouteNode label={step} complete={workflowStepCompleted(step, workspace)} active={workflowStepCurrent(step, workspace)} />
+            <RouteNode label={["导入", "分析", "规划", "剪辑", "渲染", "复核", "导出"][index]} complete={workflowStepCompleted(step, workspace)} active={workflowStepCurrent(step, workspace)} />
           </React.Fragment>
         ))}
       </div>
@@ -1206,7 +1228,9 @@ function TracePanel({ rows }: { rows: WorkspaceTraceRow[] }) {
           <span className="w-[58px] shrink-0 text-[#66707a]">{row.time}</span>
           <span className="min-w-0 flex-1 truncate">{row.name}</span>
           {row.elapsed && <span className="text-[10px] text-[#8b949e]">{row.elapsed}</span>}
-          {row.status === "running" ? (
+          {row.status === "failed" ? (
+            <CircleAlert aria-label="失败" className="h-3.5 w-3.5 text-[#ff9b9b]" />
+          ) : row.status === "running" ? (
             <Clock3 className="h-3.5 w-3.5 animate-spin text-[#6cc7ff]" />
           ) : (
             <CheckCircle2 className="h-3.5 w-3.5 text-[#34d399]" />
@@ -1227,20 +1251,20 @@ function ArtifactsPanel({ workspace }: { workspace: WorkspaceController }) {
   }> = [];
   const textSegments = selectTextSegments(workspace.editingSession);
   if (textSegments.length) {
-    artifacts.push({ title: "captions.ass", meta: `${textSegments.length} cues`, status: "状态已生成", icon: FileText, url: workspace.renderResult?.result?.subtitle_url });
+    artifacts.push({ title: "字幕", meta: `${textSegments.length} 条`, status: "已写入时间线", icon: FileText, url: workspace.renderResult?.result?.subtitle_url });
   }
   if (workspace.renderResult?.result?.output_url) {
     const renderedResolution = workspace.renderResult.result.width && workspace.renderResult.result.height
       ? `${workspace.renderResult.result.width}×${workspace.renderResult.result.height}`
       : canvasRatio(workspace.editingSession);
     artifacts.push({
-      title: workspace.renderResult.result.output_url.split("/").pop() ?? "camcat-render.mp4",
+      title: "导出成片",
       meta: workspace.renderResult.result.duration_seconds
         ? `${workspace.renderResult.result.duration_seconds.toFixed(1)}s · ${renderedResolution}`
         : renderedResolution,
-      status: "已真实渲染",
+      status: "已导出",
       icon: Download,
-      url: workspace.renderResult.result.output_url,
+      url: workspace.renderResult.result.download_url ?? workspace.renderResult.result.output_url,
     });
   }
 
@@ -1257,15 +1281,12 @@ function ArtifactsPanel({ workspace }: { workspace: WorkspaceController }) {
           </div>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[12px] font-medium text-[#e8edf1]">{title}</div>
-            <div className="mt-1 flex items-center gap-2 text-[10px] text-[#7d8791]">
-              <span>{meta}</span>
-              <span className="h-1 w-1 rounded-full bg-[#3f4750]" />
-              <span className="text-[#34d399]">{status}</span>
+            <div className="mt-1 text-[11px] text-[#a5b0bc]" title={status}>
+              {meta}
             </div>
           </div>
           <div className="flex items-center gap-1 text-[#6f7882]">
             <SmallIconButton icon={Download} label={`下载 ${title}`} onClick={() => url && window.open(url, "_blank")} disabled={!url} />
-            <SmallIconButton icon={MoreHorizontal} label={`复制 ${title} 地址`} onClick={() => void copyText(url ?? title)} />
           </div>
         </div>
       ))}
@@ -1277,14 +1298,53 @@ function EditorWorkspace({ workspace }: { workspace: WorkspaceController }) {
   const [workspaceMode, setWorkspaceMode] = useState<"edit" | "review">("edit");
   const [fitMode, setFitMode] = useState<"contain" | "cover">("contain");
   const [planTab, setPlanTab] = useState("Editing Plan");
-  const sessionClips = selectPrimaryVideoSegments(workspace.editingSession).map((clip, index) => {
+  const editorRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    function listenToOne(event: Event) {
+      const activePlayer = event.target;
+      if (!(activePlayer instanceof HTMLMediaElement) || activePlayer.paused) return;
+      editor?.querySelectorAll<HTMLMediaElement>("audio,video").forEach(other => {
+        if (other !== activePlayer && !other.paused) other.pause();
+      });
+    }
+    editor.addEventListener("play", listenToOne, true);
+    return () => editor.removeEventListener("play", listenToOne, true);
+  }, []);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [cursor, setCursor] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [playError, setPlayError] = useState("");
+  const version = workspace.editingSession?.state_version;
+  const [selectedClip, setSelectedClip] = useState<{id: string; version?: number; evidence?: EvidenceSelection}>();
+  const pending = useRef<{url: string; time: number; play: boolean; version?: number}>();
+  const sourceOrigins = new Map(workspace.editingSession?.state.sources?.map(source => [source.source_id, source.origin] as const));
+  const videoSegments = selectPrimaryVideoSegments(workspace.editingSession);
+  const sessionClips = videoSegments.map((clip, index, segments) => {
     const start = Number(clip.timeline_start_us) / 1_000_000;
-    const duration = Number(clip.timeline_duration_us) / 1_000_000;
+    let label = clip.reason?.trim();
+    if (!label) {
+      const origin = sourceOrigins.get(clip.source_id);
+      if (origin === "user_upload") {
+        const previous = segments[index - 1];
+        const previousOrigin = previous && sourceOrigins.get(previous.source_id);
+        label = previousOrigin === "licensed_library" || previousOrigin === "generated_video" ? "切回原片" : "原片画面";
+      } else {
+        label = origin === "licensed_library" ? "资料画面" : `素材片段 ${index + 1}`;
+      }
+    }
     return {
       id: String(clip.segment_id ?? `segment-${index + 1}`),
-      label: String(clip.reason ?? `素材片段 ${index + 1}`),
+      sourceId: clip.source_id,
+      label,
       start,
-      end: start + duration,
+      end: (clip.timeline_start_us + clip.timeline_duration_us) / 1_000_000,
+      sourceStart: clip.source_start_us / 1_000_000,
+      speed: clip.speed ?? 1,
+      url: previewMedia(sessionSourceUrl(workspace.editingSession, clip.source_id)
+        ?? workspace.evidence.find(item => item.id === clip.source_id)?.sourceVideoUrl),
+      hasAudio: selectSourceMedia(workspace.editingSession).find(source => source.media_id === clip.source_id)?.has_audio,
     };
   });
   const sessionSubtitles = selectTextSegments(workspace.editingSession).map((subtitle, index) => {
@@ -1298,20 +1358,111 @@ function EditorWorkspace({ workspace }: { workspace: WorkspaceController }) {
       tone: "green" as const,
     };
   });
+  const sourceAudio = sessionClips.flatMap((item, index) => {
+    const clip = videoSegments[index];
+    if (!item.hasAudio || clip.audio_volume === 0) return [];
+    return [{ ...item, label: "原声", tone: "green" as const }];
+  });
+  const audioRows = selectTracks(workspace.editingSession)
+    .filter((track): track is AudioTrack => track.type === "audio")
+    .map(track => ({
+      id: track.track_id,
+      title: {dialogue:"人声", bgm:"配乐", ambient:"环境音", sfx:"音效"}[track.role],
+      clips: (track.segments ?? []).map(segment => ({
+        id: segment.segment_id,
+        start: segment.timeline_start_us / 1_000_000,
+        end: (segment.timeline_start_us + segment.timeline_duration_us) / 1_000_000,
+        label: segment.volume === 0 ? "静音" : track.name,
+        tone: "green" as const,
+      })),
+    })).filter(row => row.clips.length);
+  if (sourceAudio.length) audioRows.unshift({id:"source-audio", title:"原声", clips:sourceAudio});
   const visiblePlan = sessionClips;
   const visibleSubtitles = sessionSubtitles;
   const timelineDuration = Math.max(1, ...visiblePlan.map((clip) => clip.end));
   const aspectRatio = canvasRatio(workspace.editingSession);
+  const duration = visiblePlan.length ? timelineDuration : 0;
+  const [previewDuration, setPreviewDuration] = useState(0);
+  const render = workspace.renderResult?.result;
+  const rendered = render && (render.state_version == null || render.state_version === version) ? previewMedia(render.output_url) : undefined;
+  const evidenceUrl = previewMedia(workspace.evidence.find(item => item.active)?.sourceVideoUrl ?? workspace.uploadedVideo?.playback_url);
+  const evidenceSelection = workspace.evidenceSelection;
+  const activeClip = (selectedClip && selectedClip.version === version && selectedClip.evidence === evidenceSelection
+    ? sessionClips.find(clip => clip.id === selectedClip.id) : undefined)
+    ?? (evidenceSelection ? sessionClips.find(clip => clip.sourceId === evidenceSelection.id) : sessionClips[0]);
+  const videoUrl = rendered ?? (activeClip ? activeClip.url : evidenceUrl);
+  function play(video: HTMLVideoElement) {
+    void video.play().catch((error: Error) => {
+      if (error.name !== "AbortError") setPlayError("视频加载失败，请刷新项目后重试。");
+    });
+  }
+  function seek(seconds: number, resume = Boolean(videoRef.current && !videoRef.current.paused)) {
+    const t = Math.max(0, Math.min(duration, seconds));
+    const clip = sessionClips.find(item => t >= item.start && t < item.end)
+      ?? sessionClips.find(item => t === duration && t === item.end);
+    setCursor(t);
+    setPlayError("");
+    const url = rendered ?? clip?.url;
+    if (!url) {
+      pending.current = undefined;
+      videoRef.current?.pause();
+      setPlayError("此位置没有可预览的视频素材。");
+      return;
+    }
+    if (clip) setSelectedClip({id: clip.id, version, evidence: evidenceSelection});
+    const mediaTime = rendered || !clip ? t : clip.sourceStart + (t - clip.start) * clip.speed;
+    const video = videoRef.current;
+    pending.current = {url, time: mediaTime, play: resume, version};
+    if (video && video.readyState >= 1 && video.currentSrc === new URL(url, document.baseURI).href) {
+      pending.current = undefined;
+      video.currentTime = mediaTime;
+      video.playbackRate = rendered ? 1 : clip?.speed ?? 1;
+      if (resume && video.paused) play(video);
+    }
+  }
+  function loaded(video: HTMLVideoElement) {
+    setPreviewDuration(Number.isFinite(video.duration) ? video.duration : 0);
+    const target = pending.current;
+    pending.current = undefined;
+    setPlayError("");
+    video.playbackRate = rendered ? 1 : activeClip?.speed ?? 1;
+    if (target && target.version === version && target.url === videoUrl) {
+      video.currentTime = target.time;
+      if (target.play) play(video);
+    } else {
+      video.currentTime = rendered ? 0 : activeClip?.sourceStart ?? 0;
+      setCursor(rendered ? 0 : activeClip?.start ?? 0);
+    }
+  }
+  function sync(video: HTMLVideoElement) {
+    if (pending.current || video.seeking || !video.readyState) return;
+    if (!rendered && activeClip) {
+      const editedTime = activeClip.start + (video.currentTime - activeClip.sourceStart) / activeClip.speed;
+      if (video.ended || (editedTime >= activeClip.end && !video.paused)) {
+        const next = sessionClips[sessionClips.indexOf(activeClip) + 1];
+        if (next && Math.abs(next.start - activeClip.end) < 0.000001) { seek(next.start, true); return; }
+        video.pause();
+      }
+      setCursor(Math.min(activeClip.end, Math.max(activeClip.start, editedTime)));
+    } else setCursor(duration ? Math.min(duration, video.currentTime) : video.currentTime);
+  }
   return (
-    <section id="editor-workspace" className="flex min-h-0 min-w-0 flex-col border-r border-[#1b1d1f] bg-[#050606]">
+    <section ref={editorRef} id="editor-workspace" className="flex min-h-0 min-w-0 flex-col border-r border-[#1b1d1f] bg-[#050606]">
       <EditorToolbar mode={workspaceMode} onModeChange={setWorkspaceMode} fitMode={fitMode} onFitModeChange={setFitMode} aspectRatio={aspectRatio} />
       <div data-testid="editor-scroll-region" role="region" aria-label="可滚动视频编辑区域" tabIndex={0} className="flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto p-4 outline-none [scrollbar-color:#31363b_#080909] [scrollbar-width:thin] focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#5aa8d0]">
         <div className="flex min-h-[360px] shrink-0 items-center justify-center">
-          <VideoPreview workspace={workspace} fitMode={fitMode} reviewMode={workspaceMode === "review"} />
+          <VideoPreview key={`${version ?? "upload"}:${evidenceSelection?.click ?? 0}`} videoUrl={videoUrl} videoRef={videoRef} onLoaded={loaded} onTime={sync}
+            onPlaying={setPlaying} onError={() => setPlayError("视频加载失败，请刷新项目后重试。")}
+            fitMode={fitMode} reviewMode={workspaceMode === "review"} />
         </div>
-        <PlayerControls duration={visiblePlan.length ? timelineDuration : 0} aspectRatio={aspectRatio} />
-        <EditingPlan clips={visiblePlan} subtitles={visibleSubtitles} workspace={workspace} activeTab={planTab} onTabChange={setPlanTab} />
-        <MultiTrackTimeline clips={visiblePlan} subtitles={visibleSubtitles} totalDuration={timelineDuration} />
+        <PlayerControls duration={duration || (videoUrl ? previewDuration : 0)} cursor={cursor} playing={playing}
+          onSeek={t => duration ? seek(t) : videoRef.current && (videoRef.current.currentTime = Math.min(previewDuration, Math.max(0, t)))}
+          onToggle={() => { const video = videoRef.current; if (!video) return;
+            if (!video.paused) video.pause(); else if (duration && cursor >= duration) seek(0, true); else play(video);
+          }} aspectRatio={aspectRatio} />
+        {playError && <p role="alert" className="text-xs text-amber-200">{playError}</p>}
+        <EditingPlan clips={visiblePlan} subtitles={visibleSubtitles} workspace={workspace} activeTab={planTab} onTabChange={setPlanTab} onSeek={seek} />
+        <MultiTrackTimeline clips={visiblePlan} audioRows={audioRows} subtitles={visibleSubtitles} totalDuration={timelineDuration} cursor={cursor} onSeek={seek} />
       </div>
     </section>
   );
@@ -1334,16 +1485,16 @@ function EditorToolbar({
     <div className="flex h-12 shrink-0 items-center justify-between border-b border-[#1b1d1f] bg-[#070808] px-4">
       <div className="flex h-full items-center gap-5">
         <button type="button" onClick={() => onModeChange("edit")} aria-pressed={mode === "edit"} className={`relative h-full px-1 text-[12px] font-semibold ${mode === "edit" ? "text-[#f5f7f8] after:absolute after:bottom-0 after:left-0 after:h-0.5 after:w-full after:rounded-full after:bg-[#f5f7f8]" : "text-[#6f7882]"}`}>
-          Edit
+          编辑
         </button>
         <button type="button" onClick={() => onModeChange("review")} aria-pressed={mode === "review"} className={`relative h-full px-1 text-[12px] font-medium transition hover:text-[#cbd3da] ${mode === "review" ? "text-[#f5f7f8] after:absolute after:bottom-0 after:left-0 after:h-0.5 after:w-full after:rounded-full after:bg-[#f5f7f8]" : "text-[#6f7882]"}`}>
-          Review
+          预览
         </button>
       </div>
       <div className="flex items-center gap-2">
         <span className="inline-flex h-8 items-center rounded-[10px] border border-[#25282b] bg-[#0d0e0f] px-3 text-[11px] font-medium text-[#cbd3da]">{aspectRatio}</span>
         <button type="button" onClick={() => onFitModeChange(fitMode === "contain" ? "cover" : "contain")} className="inline-flex h-8 items-center gap-2 rounded-[10px] border border-[#25282b] bg-[#0d0e0f] px-3 text-[11px] font-medium text-[#cbd3da] transition hover:bg-[#141516]">
-          {fitMode === "contain" ? "Fit" : "Fill"}
+          {fitMode === "contain" ? "适应" : "填充"}
         </button>
         <button type="button" onClick={() => document.getElementById("editor-workspace")?.requestFullscreen()} aria-label="全屏编辑器" className="grid h-8 w-8 place-items-center rounded-[10px] border border-[#25282b] bg-[#0d0e0f] text-[#9ca3af] transition hover:bg-[#141516] hover:text-white">
           <Maximize2 className="h-4 w-4" />
@@ -1353,13 +1504,11 @@ function EditorToolbar({
   );
 }
 
-function VideoPreview({ workspace, fitMode, reviewMode }: { workspace: WorkspaceController; fitMode: "contain" | "cover"; reviewMode: boolean }) {
-  const runView = workspace.agentRun ? mapAgenticRunToWorkspace(workspace.agentRun) : undefined;
-  const videoUrl =
-    workspace.renderResult?.result?.output_url ??
-    workspace.evidence.find((item) => item.active)?.sourceVideoUrl ??
-    runView?.selectedSegment?.source_video_url ??
-    workspace.uploadedVideo?.playback_url;
+function VideoPreview({ videoUrl, videoRef, onLoaded, onTime, onPlaying, onError, fitMode, reviewMode }: {
+  videoUrl?: string; videoRef: React.RefObject<HTMLVideoElement>; fitMode: "contain" | "cover"; reviewMode: boolean;
+  onLoaded: (video: HTMLVideoElement) => void; onTime: (video: HTMLVideoElement) => void;
+  onPlaying: (value: boolean) => void; onError: () => void;
+}) {
   return (
     <div className="relative w-full max-w-[980px] overflow-hidden rounded-[12px] border border-[#24272a] bg-black shadow-[0_24px_80px_rgba(0,0,0,0.45)]">
       <div className="aspect-video">
@@ -1367,6 +1516,12 @@ function VideoPreview({ workspace, fitMode, reviewMode }: { workspace: Workspace
           {videoUrl ? (
             <video
               data-testid="camcat-video-preview"
+              ref={videoRef}
+              onLoadedMetadata={event => onLoaded(event.currentTarget)}
+              onTimeUpdate={event => onTime(event.currentTarget)}
+              onSeeked={event => onTime(event.currentTarget)}
+              onEnded={event => onTime(event.currentTarget)}
+              onPlay={() => onPlaying(true)} onPause={() => onPlaying(false)} onError={onError}
               className={`absolute inset-0 z-20 h-full w-full bg-black ${fitMode === "contain" ? "object-contain" : "object-cover"}`}
               src={videoUrl}
               controls
@@ -1379,7 +1534,7 @@ function VideoPreview({ workspace, fitMode, reviewMode }: { workspace: Workspace
                   <PixelCatLogo className="h-9 w-9" />
                 </span>
                 <div className="mt-4 text-[15px] font-semibold text-[#dce2e7]">上传视频或输入多模态检索需求</div>
-                <div className="mt-1.5 text-[11px] text-[#69717b]">真实片段或 FFmpeg 成片将在这里播放</div>
+                <div className="mt-1.5 text-[11px] text-[#69717b]">可在剪辑助手中添加原片或输入需求</div>
               </div>
             </div>
           )}
@@ -1390,52 +1545,45 @@ function VideoPreview({ workspace, fitMode, reviewMode }: { workspace: Workspace
   );
 }
 
-function PlayerControls({ duration, aspectRatio }: { duration: number; aspectRatio: string }) {
-  const control = (action: "start" | "back" | "toggle" | "forward" | "end") => {
-    const video = document.querySelector<HTMLVideoElement>("[data-testid='camcat-video-preview']");
-    if (!video) return;
-    if (action === "start") video.currentTime = 0;
-    if (action === "back") video.currentTime = Math.max(0, video.currentTime - 5);
-    if (action === "toggle") void (video.paused ? video.play() : video.pause());
-    if (action === "forward") video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 5);
-    if (action === "end" && Number.isFinite(video.duration)) video.currentTime = video.duration;
-  };
+function PlayerControls({ duration, aspectRatio, cursor, playing, onSeek, onToggle }: {
+  duration: number; aspectRatio: string; cursor: number; playing: boolean;
+  onSeek: (seconds: number) => void; onToggle: () => void;
+}) {
   return (
-    <div className="flex h-[52px] shrink-0 items-center justify-between rounded-[10px] border border-[#1f2224] bg-[#080909] px-4">
+    <div className="player-bar flex h-[52px] shrink-0 items-center justify-between rounded-[10px] border border-[#1f2224] bg-[#080909] px-4">
       <div className="flex items-center gap-3 text-[#77818b]">
         <PanelRight className="h-4 w-4" />
         <span className="font-mono text-[11px]">
-          <span className="text-[#e8edf1]">00:00</span> / {formatTime(duration)}
+          <span className="text-[#e8edf1]">{formatTime(cursor)}</span> / {formatTime(duration)}
         </span>
       </div>
       <div className="flex items-center gap-2 text-[#a3adb6]">
-        <ControlButton icon={StepBack} label="跳到开头" onClick={() => control("start")} />
-        <ControlButton icon={SkipBack} label="后退 5 秒" onClick={() => control("back")} />
-        <button type="button" onClick={() => control("toggle")} aria-label="播放或暂停" className="grid h-9 w-9 place-items-center rounded-full bg-[#f5f7f8] text-[#050606] transition hover:bg-white">
-          <Play className="ml-0.5 h-4 w-4 fill-current" />
+        <ControlButton icon={StepBack} label="跳到开头" onClick={() => onSeek(0)} />
+        <ControlButton icon={SkipBack} label="后退 5 秒" onClick={() => onSeek(Math.max(0, cursor - 5))} />
+        <button type="button" onClick={onToggle} aria-label="播放或暂停" className="grid h-9 w-9 place-items-center rounded-full bg-[#f5f7f8] text-[#050606] transition hover:bg-white">
+          {playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="ml-0.5 h-4 w-4 fill-current" />}
         </button>
-        <ControlButton icon={SkipForward} label="前进 5 秒" onClick={() => control("forward")} />
-        <ControlButton icon={StepForward} label="跳到结尾" onClick={() => control("end")} />
+        <ControlButton icon={SkipForward} label="前进 5 秒" onClick={() => onSeek(Math.min(duration, cursor + 5))} />
+        <ControlButton icon={StepForward} label="跳到结尾" onClick={() => onSeek(duration)} />
       </div>
       <div className="flex items-center gap-3 text-[#77818b]">
         <span className="rounded-[8px] border border-[#25282b] bg-[#0e0f10] px-2 py-1 font-mono text-[10px] text-[#cbd3da]">
           {aspectRatio}
         </span>
-        <Volume2 className="h-4 w-4" />
-        <Settings className="h-4 w-4" />
+
       </div>
     </div>
   );
 }
 
-function EditingPlan({ clips, subtitles, workspace, activeTab, onTabChange }: { clips: TimelineClip[]; subtitles: TimelineClip[]; workspace: WorkspaceController; activeTab: string; onTabChange: (tab: string) => void }) {
+function EditingPlan({ clips, subtitles, workspace, activeTab, onTabChange, onSeek }: { clips: (TimelineClip & OriginalClip)[]; subtitles: TimelineClip[]; workspace: WorkspaceController; activeTab: string; onTabChange: (tab: string) => void; onSeek: (seconds: number) => void }) {
   const [selectedClipId, setSelectedClipId] = useState<string>();
   const [draggedClipId, setDraggedClipId] = useState<string>();
   const displayedClips = activeTab === "Subtitles" ? subtitles : activeTab === "Audit Log" ? [] : clips;
   return (
     <div className="shrink-0 rounded-[12px] border border-[#1b1d1f] bg-[#080909]">
-      <div className="flex h-10 items-center gap-6 border-b border-[#1b1d1f] px-4">
-        {["Editing Plan", "Segments", "Subtitles", "Audit Log"].map((tab, index) => (
+      <div className="plan-tabs flex h-10 items-center gap-6 border-b border-[#1b1d1f] px-4">
+        {["Editing Plan", "Segments", "Subtitles", "译制", "Audit Log"].map((tab, index) => (
           <button
             key={tab}
             type="button"
@@ -1447,11 +1595,17 @@ function EditingPlan({ clips, subtitles, workspace, activeTab, onTabChange }: { 
                 : "text-[#6f7882] hover:text-[#cbd3da]"
             }`}
           >
-            {tab}
+            {["剪辑方案", "片段", "字幕", "译制", "修改记录"][index]}
           </button>
         ))}
       </div>
-      <div className="flex gap-2 overflow-x-auto px-4 py-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {activeTab === "译制" ? (workspace.editingSession ? <LocalizationPanel
+        key={workspace.editingSession.editing_session_id} api={workspace.api} session={workspace.editingSession}
+        originalClips={clips}
+        onChanged={workspace.handleRefreshSession}
+        onRenderReady={workspace.handleLocalizedRenderReady}
+        disabled={["uploading", "searching", "rendering"].includes(workspace.status)}
+      /> : <p className="px-4 py-3 text-xs text-[#8b949e]">请先通过上传原片建立剪辑会话。</p>) : <div className="flex gap-2 overflow-x-auto px-4 py-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {activeTab === "Audit Log" && workspace.auditEvents.map((event) => (
           <div key={event.audit_event_id} className="h-[58px] min-w-[220px] rounded-[12px] border border-[#25282b] bg-[#111213] p-3 text-left">
             <div className="truncate text-[12px] font-medium text-[#e8edf1]">{event.event_type}</div>
@@ -1462,14 +1616,16 @@ function EditingPlan({ clips, subtitles, workspace, activeTab, onTabChange }: { 
         ))}
         {!displayedClips.length && (activeTab !== "Audit Log" || !workspace.auditEvents.length) && (
           <div className="flex h-[58px] min-w-[260px] items-center justify-center rounded-[12px] border border-dashed border-[#25282b] bg-[#0b0c0d] text-[10px] text-[#69717b]">
-            {activeTab === "Audit Log" ? `当前状态版本 v${workspace.editingSession?.state_version ?? 1}` : activeTab === "Subtitles" ? "当前计划尚未生成字幕" : "剪辑计划将在 Agent 持久化领域命令后出现"}
+            {activeTab === "Audit Log" ? `当前状态版本 v${workspace.editingSession?.state_version ?? 1}` : activeTab === "Subtitles" ? "当前计划尚未生成字幕" : "生成方案后，可在这里调整片段"}
           </div>
         )}
         {displayedClips.map((segment, index) => (
           <button
             key={segment.id}
             type="button"
-            onClick={() => setSelectedClipId(segment.id)}
+            data-testid={activeTab === "Subtitles" ? "subtitle-cue" : undefined}
+            data-start={segment.start}
+            onClick={() => { setSelectedClipId(segment.id); onSeek(segment.start); }}
             draggable={activeTab !== "Subtitles"}
             onDragStart={() => setDraggedClipId(segment.id)}
             onDragOver={(event) => event.preventDefault()}
@@ -1502,63 +1658,83 @@ function EditingPlan({ clips, subtitles, workspace, activeTab, onTabChange }: { 
             <button type="button" onClick={() => void workspace.handleRemoveSegment(selectedClipId)} className="rounded-[8px] border border-[#303438] px-2 py-1 text-[10px] text-[#ff9b9b]">删除片段</button>
           </div>
         )}
-        <button type="button" onClick={() => { workspace.setQuery("请从素材库再召回一个匹配片段，并追加到当前剪辑计划"); document.getElementById("agent-query")?.focus(); }} aria-label="通过 Agent 追加片段" className="grid h-[58px] w-[58px] shrink-0 place-items-center rounded-[12px] border border-[#25282b] bg-[#0e0f10] text-[#8b949e] transition hover:bg-[#141516] hover:text-white">
+        <button type="button" onClick={() => { workspace.setQuery("请从素材库再召回一个匹配片段，并追加到当前剪辑计划"); workspace.focusAssistant(); }} aria-label="通过 Agent 追加片段" className="grid h-[58px] w-[58px] shrink-0 place-items-center rounded-[12px] border border-[#25282b] bg-[#0e0f10] text-[#8b949e] transition hover:bg-[#141516] hover:text-white">
           <Plus className="h-5 w-5" />
         </button>
-      </div>
+      </div>}
     </div>
   );
 }
 
 function MultiTrackTimeline({
+  audioRows,
   clips,
   subtitles,
   totalDuration,
+  cursor,
+  onSeek,
 }: {
+  audioRows: {id: string; title: string; clips: TimelineClip[]}[];
   clips: TimelineClip[];
   subtitles: TimelineClip[];
   totalDuration: number;
+  cursor: number;
+  onSeek: (time: number) => void;
 }) {
   const hasContent = clips.length > 0;
-  const playheadPercent = 0;
+  const playheadPercent = Math.min(100, Math.max(0, cursor / totalDuration * 100));
+  const rail = useRef<HTMLDivElement>(null);
+  function seekAt(x: number) {
+    const rect = rail.current?.getBoundingClientRect();
+    if (rect?.width) onSeek(Math.max(0, Math.min(1, (x - rect.left) / rect.width)) * totalDuration);
+  }
 
   return (
     <div className="min-h-[256px] shrink-0 overflow-hidden rounded-[12px] border border-[#1b1d1f] bg-[#080909]">
       <div className="relative h-full px-4 py-3">
         <TimelineRuler totalDuration={totalDuration} />
-        <div className="pointer-events-none absolute bottom-3 left-[92px] right-4 top-3 z-30">
+        <div ref={rail} className="pointer-events-none absolute bottom-3 left-[92px] right-4 top-3 z-30">
+          {hasContent && <input type="range" min="0" max={totalDuration} step="0.01" value={cursor}
+            aria-label="时间线播放头" aria-valuemax={totalDuration} aria-valuenow={cursor} aria-valuetext={formatTime(cursor)}
+            onChange={event => onSeek(Number(event.target.value))}
+            className="peer pointer-events-auto absolute -top-2 h-7 w-full cursor-ew-resize touch-none opacity-0" />}
           <div
-            className="absolute bottom-0 top-0 w-px bg-[#f5f7f8] shadow-[0_0_14px_rgba(245,247,248,0.42)]"
+            className="absolute bottom-0 top-0 w-px bg-[#f5f7f8] shadow-[0_0_14px_rgba(245,247,248,0.42)] peer-focus-visible:bg-sky-400"
             style={{ left: `${playheadPercent}%` }}
           >
             <span className="absolute -top-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-full bg-[#f5f7f8]" />
           </div>
+          {hasContent && <div aria-hidden="true" style={{left: `${playheadPercent}%`}}
+            className="pointer-events-auto absolute bottom-0 top-5 w-3 -translate-x-1/2 cursor-ew-resize touch-none"
+            onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); seekAt(event.clientX); }}
+            onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) seekAt(event.clientX); }}
+          />}
         </div>
 
-        <TimelineTrack label="Video" height="h-[42px]">
+        <TimelineTrack label="视频" height="h-[42px]">
           <VideoTrack clips={clips} totalDuration={totalDuration} />
         </TimelineTrack>
-        <TimelineTrack label="Overlay">
+        <TimelineTrack label="叠加">
           <ClipLayer clips={clips} totalDuration={totalDuration} />
         </TimelineTrack>
-        <TimelineTrack label="Subtitle">
-          <ClipLayer clips={subtitles} subtitle totalDuration={totalDuration} />
+        <TimelineTrack label="字幕">
+          <ClipLayer clips={subtitles} subtitle totalDuration={totalDuration} onSeek={onSeek} />
         </TimelineTrack>
-        <TimelineTrack label="Audio">
-          <AudioTrack active={hasContent} />
-        </TimelineTrack>
-        <TimelineTrack label="Markers">
-          <EmptyTrackLabel text="No markers" />
-        </TimelineTrack>
+        {audioRows.length ? audioRows.map(row => (
+          <TimelineTrack key={row.id} label={row.title}>
+            <ClipLayer clips={row.clips} totalDuration={totalDuration} onSeek={onSeek} />
+          </TimelineTrack>
+        )) : <TimelineTrack label="音频"><EmptyTrackLabel text="暂无已识别的音轨" /></TimelineTrack>}
       </div>
     </div>
   );
 }
 
 function TimelineRuler({ totalDuration }: { totalDuration: number }) {
+  const steps = Math.max(1, Math.min(5, Math.floor(totalDuration)));
   return (
-    <div className="ml-[76px] grid h-5 grid-cols-6 border-b border-[#1b1d1f] font-mono text-[10px] text-[#68717b]">
-      {Array.from({ length: 6 }, (_, index) => formatTime((totalDuration * index) / 5)).map((time, index) => (
+    <div className="ml-[76px] flex h-5 justify-between border-b border-[#1b1d1f] font-mono text-[10px] text-[#68717b]">
+      {Array.from({ length: steps + 1 }, (_, index) => formatTime((totalDuration * index) / steps)).map((time, index) => (
         <div key={index} className="relative">
           <span>{time}</span>
           <span className="absolute bottom-0 left-0 h-2 w-px bg-[#30363b]" />
@@ -1590,7 +1766,7 @@ function TimelineTrack({
 function VideoTrack({ clips, totalDuration }: { clips: TimelineClip[]; totalDuration: number }) {
   return (
     <div className="relative h-full w-full">
-      {!clips.length && <EmptyTrackLabel text="No source clips" />}
+      {!clips.length && <EmptyTrackLabel text="暂无片段" />}
       {clips.map((clip, index) => (
         <div
           key={clip.id}
@@ -1600,7 +1776,7 @@ function VideoTrack({ clips, totalDuration }: { clips: TimelineClip[]; totalDura
             width: `${((clip.end - clip.start) / totalDuration) * 100}%`,
           }}
         >
-          <span className="truncate">source {index + 1}</span>
+          <span className="truncate">片段 {index + 1}</span>
         </div>
       ))}
     </div>
@@ -1611,10 +1787,12 @@ function ClipLayer({
   clips,
   subtitle,
   totalDuration,
+  onSeek,
 }: {
   clips: TimelineClip[];
   subtitle?: boolean;
   totalDuration: number;
+  onSeek?: (seconds: number) => void;
 }) {
   return (
     <div className="relative h-full w-full">
@@ -1636,26 +1814,11 @@ function ClipLayer({
               width: `${((clip.end - clip.start) / totalDuration) * 100}%`,
             }}
           >
-            <span className="truncate">{clip.label}</span>
+            {onSeek ? <button type="button" className="h-full w-full truncate text-left" onClick={() => onSeek(clip.start)}>{clip.label}</button> :
+              <span className="truncate">{clip.label}</span>}
           </div>
         );
       })}
-    </div>
-  );
-}
-
-function AudioTrack({ active }: { active: boolean }) {
-  if (!active) return <EmptyTrackLabel text="No source audio" />;
-  return (
-    <div className="relative flex h-full w-full items-center gap-px px-2">
-      <span className="absolute left-2 top-1 font-mono text-[9px] text-[#6ee7b7]">Source audio</span>
-      {waveform.map((height, index) => (
-        <span
-          key={index}
-          className="flex-1 rounded-full bg-[#34d399]/55"
-          style={{ height: `${height}%` }}
-        />
-      ))}
     </div>
   );
 }
@@ -1670,56 +1833,42 @@ function EmptyTrackLabel({ text }: { text: string }) {
 
 function AgentChatPanel({ workspace }: { workspace: WorkspaceController }) {
   const runView = workspace.agentRun ? mapAgenticRunToWorkspace(workspace.agentRun) : undefined;
-  const assistantStatus =
-    workspace.status === "uploading"
-      ? "上传中"
-      : workspace.status === "searching"
-        ? "检索中"
-        : workspace.status === "rendering"
-          ? "渲染中"
-          : workspace.status === "error"
-            ? "需处理"
-            : runView
-              ? "已完成"
-              : "待执行";
+  const {assistantStatus} = workflowPresentation(workspace);
   const toolRows = runView?.trace.length ? runView.trace.slice(0, 5) : [];
 
   return (
-    <aside className="flex min-h-0 flex-col bg-[#080909] max-[1180px]:hidden">
+    <aside className="studio-assistant flex min-h-0 flex-col bg-[#080909]">
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-[#1b1d1f] px-4">
-        <div className="text-[10px] font-semibold tracking-[0.2em] text-[#858f99]">AGENT CHAT</div>
-        <span aria-label="本地 CamCat 用户" className="grid h-8 w-8 place-items-center rounded-[10px] border border-[#25282b] bg-[#0d0e0f] text-[#8b949e]">
-          <User className="h-4 w-4" />
-        </span>
+        <h2 className="flex items-center gap-2 text-[13px] font-semibold text-white">
+          <Sparkles className="h-4 w-4 text-sky-300" />剪辑助手
+        </h2>
+        <span className={workspace.error ? "text-[#fca5a5]" : "text-[#98abb8]"}>{assistantStatus}</span>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <div className="flex flex-col items-end gap-1.5">
-          <div className="text-[10px] text-[#6b7280]">YOU / NOW</div>
-          <div className="max-w-[78%] rounded-[16px] rounded-tr-[6px] border border-[#25282b] bg-[#151719] px-3.5 py-2.5 text-[12px] leading-relaxed text-[#edf1f4]">
-            {workspace.query || "帮我找素材并生成剪辑计划"}
-          </div>
-        </div>
-
-        <div className="mt-5 space-y-2.5">
-          <div className="flex items-center justify-between text-[10px] text-[#6b7280]">
-            <span>ASSISTANT / CAMCAT</span>
-            <span className={workspace.status === "error" ? "text-[#fca5a5]" : "text-[#34d399]"}>
-              {assistantStatus}
-            </span>
-          </div>
-          <BackendStatusCard workspace={workspace} />
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        <div className="space-y-3">
+          {!workspace.editingSession && !workspace.agentRun && !workspace.progressLabel && (
+            <div className="assistant-welcome">
+              <h3>这次想怎么剪？</h3>
+              <p>上传原片或描述要找的素材，确认剪辑方案后再导出。</p>
+              {["保留开头 20 秒，去掉片尾", "把旁白译成英文并配音", "找一段城市夜景作为片头"].map(example =>
+                <button type="button" key={example} onClick={() => { workspace.setQuery(example); workspace.focusAssistant(); }}>
+                  {example}<ChevronRight className="h-4 w-4" />
+                </button>)}
+            </div>
+          )}
           {workspace.progressLabel && (
             <div className="rounded-[12px] border border-[#1b4356] bg-[#0b1d27] px-3 py-2 text-[11px] text-[#c7efff]">
               <div className="flex items-center justify-between gap-3"><span>{workspace.progressLabel}</span><span className="font-mono">{workspace.progress === undefined ? "Agent" : `${Math.round(workspace.progress * 100)}%`}</span></div>
               {workspace.progress !== undefined && <div className="mt-2 h-1 overflow-hidden rounded-full bg-black/30"><div className="h-full rounded-full bg-[#6cc7ff] transition-all" style={{ width: `${workspace.progress * 100}%` }} /></div>}
             </div>
           )}
-          <CreateTaskBoardCard runView={runView} workspace={workspace} />
+          {(workspace.editingSession || workspace.agentRun || workspace.progressLabel) && !workspace.renderResult?.result?.output_url &&
+            <CreateTaskBoardCard workspace={workspace} />}
           {toolRows.map((row) => (
             <ToolCallRow key={`${row.name}-${row.time}`} name={row.name} time={row.time} status={row.status} />
           ))}
-          <FinalOutputCard workspace={workspace} />
+          {(workspace.renderResult || workspace.status === "rendering") && <FinalOutputCard workspace={workspace} />}
         </div>
       </div>
 
@@ -1731,99 +1880,38 @@ function AgentChatPanel({ workspace }: { workspace: WorkspaceController }) {
   );
 }
 
-function BackendStatusCard({ workspace }: { workspace: WorkspaceController }) {
-  const statusText =
-    workspace.uploadedVideo?.status ??
-    (workspace.agentRun ? "agentic_run_ready" : "waiting_for_action");
-
-  return (
-    <div className="grid grid-cols-3 gap-2">
-      <MiniStatusPill icon={Upload} label="Media DAG" value={statusText} active={Boolean(workspace.uploadedVideo)} />
-      <MiniStatusPill icon={Search} label="Retrieval" value={workspace.agentRun ? "multimodal" : "idle"} active={Boolean(workspace.agentRun)} />
-      <MiniStatusPill icon={Scissors} label="Render" value={workspace.renderResult?.status ?? "not started"} active={Boolean(workspace.renderResult)} />
-    </div>
-  );
-}
-
-function MiniStatusPill({
-  icon: Icon,
-  label,
-  value,
-  active,
-}: {
-  icon: React.ComponentType<{ className?: string }>;
-  label: string;
-  value: string;
-  active?: boolean;
-}) {
-  return (
-    <div className={`min-w-0 rounded-[12px] border p-2 ${active ? "border-[#1b4356] bg-[#0b1d27]" : "border-[#24272a] bg-[#0c0d0e]"}`}>
-      <div className="flex items-center gap-1.5 text-[10px] font-medium text-[#9ca3af]">
-        <Icon className="h-3.5 w-3.5 shrink-0" />
-        <span className="truncate">{label}</span>
-      </div>
-      <div className={`mt-1 truncate font-mono text-[10px] ${active ? "text-[#c7efff]" : "text-[#737b84]"}`}>
-        {value}
-      </div>
-    </div>
-  );
-}
-
-function CreateTaskBoardCard({
-  runView,
-  workspace,
-}: {
-  runView?: ReturnType<typeof mapAgenticRunToWorkspace>;
-  workspace: WorkspaceController;
-}) {
-  const selected = runView?.selectedSegment;
-  const payload = {
-    summary: workspace.query,
-    route: runView?.routeLabel ?? "retrieval_then_editing",
-    selected_segment: selected?.segment_id ?? null,
-    multimodal_embedding: "Qwen3-VL-Embedding-8B / 2048d MRL",
-    milvus_retrieval: Boolean(runView?.evidence.length),
-    ffmpeg_export_ready: workspace.canRender,
-  };
-
+function CreateTaskBoardCard({workspace}: {workspace: WorkspaceController}) {
+  const view = workflowPresentation(workspace);
   return (
     <div className="overflow-hidden rounded-[12px] border border-[#24272a] bg-[#0c0d0e]">
       <div className="flex h-9 items-center justify-between border-b border-[#202326] px-3">
-        <div className="flex items-center gap-2 text-[12px] font-medium text-[#e1e7ec]">
-          <Sparkles className="h-3.5 w-3.5 text-[#6cc7ff]" />
-          create_task_board
-        </div>
-        <div className="flex items-center gap-2 text-[10px] text-[#7d8791]">
-          <span className={workspace.status === "error" ? "text-[#fca5a5]" : "text-[#34d399]"}>
-            {workspace.status === "idle" ? "待执行" : workspace.status === "error" ? "失败" : "已同步"}
-          </span>
-          <span className="font-mono">now</span>
-          <ChevronDown className="h-3.5 w-3.5" />
-        </div>
+        <span className="flex items-center gap-2 text-[12px] font-medium text-[#e1e7ec]"><Sparkles className="h-3.5 w-3.5 text-[#6cc7ff]" />任务进度</span>
+        <span className="text-[10px] text-[#7d8791]">{view.workflow}</span>
       </div>
-      <pre className="m-2 overflow-x-auto rounded-[10px] border border-[#17191b] bg-[#050606] p-3 font-mono text-[12px] leading-relaxed text-[#8f99a3]">
-        {JSON.stringify(payload, null, 2)}
-      </pre>
+      <dl className="grid grid-cols-[54px_minmax(0,1fr)] gap-x-3 gap-y-3 p-3 text-[12px] leading-relaxed text-[#8f99a3]">
+        <dt>需求</dt><dd className="break-words text-[#d4dce4]">{workspace.editingSession?.state.goal || workspace.query || "等待输入需求"}</dd>
+        <dt>版本</dt><dd>{workspace.editingSession ? `v${workspace.editingSession.state_version}` : "等待建立"}</dd>
+        <dt>下一步</dt><dd className="text-[#bce6f5]">{view.nextStep}</dd>
+      </dl>
     </div>
   );
 }
 
-function ToolCallRow({ name, time, status = "done" }: { name: string; time: string; status?: "done" | "running" }) {
+function ToolCallRow({ name, time, status = "done" }: { name: string; time: string; status?: WorkspaceTraceRow["status"] }) {
   const [expanded, setExpanded] = useState(false);
+  const {label, color, icon: StatusIcon} = {
+    done: {label: "已完成", color: "text-[#34d399]", icon: CheckCircle2},
+    running: {label: "运行中", color: "text-[#6cc7ff]", icon: Loader2},
+    failed: {label: "失败", color: "text-[#ff9b9b]", icon: CircleAlert},
+  }[status];
   return (
-    <button type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} title={expanded ? `节点 ${name} 已完成，点击收起` : `展开节点 ${name}`} className={`${expanded ? "min-h-14" : "h-10"} flex w-full items-center justify-between rounded-[12px] border border-[#24272a] bg-[#0c0d0e] px-3 text-left transition hover:bg-[#111213]`}>
+    <button type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} title={expanded ? `节点 ${name} ${label}，点击收起` : `展开节点 ${name}`} className={`${expanded ? "min-h-14" : "h-10"} flex w-full items-center justify-between rounded-[12px] border border-[#24272a] bg-[#0c0d0e] px-3 text-left transition hover:bg-[#111213]`}>
       <span className="flex min-w-0 items-center gap-2 text-[12px] text-[#c5cdd4]">
-        {status === "running" ? (
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#6cc7ff]" />
-        ) : (
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#34d399]" />
-        )}
+        <StatusIcon className={`h-3.5 w-3.5 shrink-0 ${color} ${status === "running" ? "animate-spin" : ""}`} />
         <span><span className="block truncate">{name}</span>{expanded && <span className="mt-0.5 block font-mono text-[9px] text-[#68717b]">LangGraph node execution recorded</span>}</span>
       </span>
       <span className="flex items-center gap-2 text-[10px] text-[#737b84]">
-        <span className={status === "running" ? "text-[#6cc7ff]" : "text-[#34d399]"}>
-          {status === "running" ? "运行中" : "已完成"}
-        </span>
+        <span className={color}>{label}</span>
         <span className="font-mono">{time}</span>
         <ChevronDown className="h-3.5 w-3.5" />
       </span>
@@ -1832,9 +1920,9 @@ function ToolCallRow({ name, time, status = "done" }: { name: string; time: stri
 }
 
 function FinalOutputCard({ workspace }: { workspace: WorkspaceController }) {
-  const hasRender = Boolean(workspace.renderResult);
-  const statusLabel = workspace.error ? "执行遇到问题" : hasRender ? "视频已成功导出，可下载！" : "等待检索结果与剪辑计划";
-  const outputPath = workspace.renderResult?.result?.output_url ?? "等待生成真实输出";
+  const view = workflowPresentation(workspace);
+  const hasRender = Boolean(view.rendered);
+  const statusLabel = workspace.error ? "导出遇到问题" : hasRender ? "导出完成" : "正在导出";
 
   return (
     <div className="overflow-hidden rounded-[12px] border border-[#24272a] bg-[#0c0d0e]">
@@ -1847,32 +1935,23 @@ function FinalOutputCard({ workspace }: { workspace: WorkspaceController }) {
           ) : (
             <Clock3 className="h-3.5 w-3.5 text-[#8b949e]" />
           )}
-          最终输出
+          {statusLabel}
         </span>
-        <ChevronDown className="h-3.5 w-3.5 text-[#737b84]" />
       </div>
       <div className="space-y-3 p-3 text-[12px] leading-relaxed text-[#9ca3af]">
-        <div className={`flex items-center gap-2 ${workspace.error ? "text-[#fca5a5]" : hasRender ? "text-[#34d399]" : "text-[#9ca3af]"}`}>
-          {workspace.status === "rendering" ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4" />
-          )}
-          {workspace.error ?? statusLabel}
-        </div>
+        {workspace.error && <p className="text-red-300">{workspace.error}</p>}
         <div className="space-y-1.5">
-          <OutputLine label="文件名" value={hasRender ? outputPath.split("/").pop() ?? "rendered.mp4" : "等待生成"} />
           <OutputLine label="时长" value={workspace.renderResult?.result?.duration_seconds ? `${workspace.renderResult.result.duration_seconds.toFixed(1)}秒` : "由剪辑计划决定"} />
           <OutputLine label="分辨率" value={workspace.renderResult?.result?.width && workspace.renderResult?.result?.height ? `${workspace.renderResult.result.width}×${workspace.renderResult.result.height}` : canvasRatio(workspace.editingSession)} />
-          <OutputLine label="状态" value={workspace.renderResult?.status ?? workspace.status} />
         </div>
         <div className="flex items-center gap-2 rounded-[10px] border border-[#202326] bg-[#050606] p-2">
-          <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-[#737b84]">
-            {outputPath}
+          <span className="min-w-0 flex-1 truncate text-[12px] text-[#b9c5d3]">
+            {hasRender ? "下载成片" : "成片尚未导出"}
           </span>
           <a
-            href={workspace.renderResult?.result?.output_url}
+            href={workspace.renderResult?.result?.download_url ?? workspace.renderResult?.result?.output_url}
             download
+            aria-label="下载成片"
             aria-disabled={!workspace.renderResult?.result?.output_url}
             className="grid h-8 w-8 shrink-0 place-items-center rounded-[9px] bg-[#f5f7f8] text-[#050606] transition hover:bg-white aria-disabled:pointer-events-none aria-disabled:opacity-40"
           >
@@ -1895,14 +1974,9 @@ function OutputLine({ label, value }: { label: string; value: string }) {
 
 function AnalysisModeCard({ workspace }: { workspace: WorkspaceController }) {
   return (
-    <div className="rounded-[16px] border border-[#202326] bg-[#090a0b] p-3">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-[10px] font-semibold tracking-[0.18em] text-[#858f99]">ANALYSIS MODE</div>
-          <p className="mt-1 text-[11px] leading-relaxed text-[#6f7882]">
-            选择智能视频理解方式，逐秒分析会读取更多帧，耗时更长。
-          </p>
-        </div>
+    <div className="analysis-mode">
+      <div className="flex items-center justify-between gap-2">
+        <span title="逐秒分析读取更多帧，耗时更长">原片分析</span>
         <div className="flex shrink-0 rounded-[12px] border border-[#202326] bg-[#050606] p-1">
           <button type="button" onClick={() => workspace.setAnalysisMode("keyframes")} aria-pressed={workspace.analysisMode === "keyframes"} className={`rounded-[9px] px-3 py-1.5 text-[11px] font-medium ${workspace.analysisMode === "keyframes" ? "border border-[#1b4356] bg-[#0b1d27] text-[#c7efff]" : "text-[#737b84]"}`}>
             关键帧分析
@@ -1975,31 +2049,25 @@ function AgentInputBar({ workspace }: { workspace: WorkspaceController }) {
   }
 
   return (
-    <form onSubmit={submit} className="rounded-[24px] border border-[#202326] bg-[#111213] p-3">
+    <form onSubmit={submit} className="agent-input rounded-[18px] border border-[#202326] bg-[#111213] p-3">
       <div className="mb-2 flex flex-wrap gap-1.5">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#25282b] bg-[#0a0b0c] px-2.5 py-1 text-[10px] font-medium text-[#9ca3af]">
-          {canvasRatio(workspace.editingSession)}
-        </span>
         <InputToolButton type="button" disabled={busy} onClick={() => fileInputRef.current?.click()}>
           {workspace.status === "uploading" ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (
             <Upload className="h-3.5 w-3.5" />
           )}
-          Upload
-        </InputToolButton>
-        <InputToolButton type="button" onClick={workspace.handleRender} disabled={!workspace.canRender || busy}>
-          <Scissors className="h-3.5 w-3.5" /> Render
+          上传原片
         </InputToolButton>
         <InputToolButton type="button" disabled={busy} onClick={() => imageInputRef.current?.click()}>
-          <ImageIcon className="h-3.5 w-3.5" /> {workspace.queryImageName ?? "Reference image"}
+          <ImageIcon className="h-3.5 w-3.5" /> {workspace.queryImageName ?? "参考图"}
         </InputToolButton>
         <InputToolButton
           type="button"
           onClick={workspace.handleRollback}
           disabled={!workspace.editingSession || workspace.editingSession.state_version <= 1 || busy}
         >
-          <Clock3 className="h-3.5 w-3.5" /> Rollback
+          <Clock3 className="h-3.5 w-3.5" /> 回退
         </InputToolButton>
       </div>
       <div className="relative">
@@ -2017,13 +2085,13 @@ function AgentInputBar({ workspace }: { workspace: WorkspaceController }) {
           value={workspace.query}
           onChange={(event) => workspace.setQuery(event.target.value)}
           className="h-11 w-full rounded-full border border-[#25282b] bg-[#080909] pl-11 pr-[130px] text-[12px] text-[#edf1f4] outline-none placeholder:text-[#69717b] focus:border-[#37404a]"
-          placeholder="有问题，尽管问"
+          placeholder="输入剪辑或译制需求"
         />
         <input id="video-upload" ref={fileInputRef} className="hidden" type="file" accept="video/*" multiple onChange={onFileChange} />
         <input ref={imageInputRef} className="hidden" type="file" accept="image/*" onChange={onImageChange} />
         <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-1">
           <button type="button" onClick={() => workspace.setSearchDepth(workspace.searchDepth === "instant" ? "deep" : "instant")} title="切换召回深度" className="inline-flex h-8 items-center gap-1 rounded-full px-2 text-[10px] text-[#858f99] transition hover:bg-white/[0.06] hover:text-white">
-            {workspace.searchDepth === "instant" ? "Instant" : "Deep"} <ChevronDown className="h-3.5 w-3.5" />
+            {workspace.searchDepth === "instant" ? "快速" : "深入"} <ChevronDown className="h-3.5 w-3.5" />
           </button>
           <button type="button" onClick={startVoiceInput} aria-label="语音输入" aria-pressed={listening} className={`grid h-8 w-8 place-items-center rounded-full transition hover:bg-white/[0.06] hover:text-white ${listening ? "bg-[#0b1d27] text-[#6cc7ff]" : "text-[#858f99]"}`}>
             {listening ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mic className="h-4 w-4" />}
@@ -2043,19 +2111,10 @@ function AgentInputBar({ workspace }: { workspace: WorkspaceController }) {
         </div>
       </div>
       <div role={workspace.error || voiceError ? "alert" : "status"} aria-live="polite" className="mt-2 text-[11px] text-[#9ca3af]">
-        {workspace.error ?? voiceError ?? (busy ? workspace.progressLabel : "Enter 发送 · 输入自动保留在当前浏览器标签页")}
+        {workspace.error ?? voiceError ?? (busy ? workspace.progressLabel : "Enter 发送 · 草稿自动保存")}
       </div>
       {workspace.error && workspace.editingSession && <button type="button" disabled={busy} onClick={() => void workspace.handleRefreshSession()} className="mt-2 text-[12px] text-[#6cc7ff] underline">刷新剪辑版本</button>}
     </form>
-  );
-}
-
-function LiveBadge() {
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#1c3c31] bg-[#0d1f19] px-2 py-0.5 text-[10px] font-medium text-[#8df0c7]">
-      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#34d399]" />
-      Live
-    </span>
   );
 }
 
@@ -2107,26 +2166,7 @@ function InputToolButton({
 }
 
 function PixelCatLogo({ className = "h-7 w-7" }: { className?: string }) {
-  return (
-    <svg
-      className={`${className} shrink-0 text-white`}
-      viewBox="0 0 20 18"
-      aria-label="CamCat pixel cat logo"
-      role="img"
-      shapeRendering="crispEdges"
-    >
-      <title>CamCat pixel cat logo</title>
-      <path
-        data-logo-part="outline"
-        fill="currentColor"
-        fillRule="evenodd"
-        d="M1 1h5v2h8V1h5v11h-2v3h-3v2H6v-2H3v-3H1V1Zm2 2v9h2v2h3v1h4v-1h3v-2h2V3h-3v2H6V3H3Z"
-      />
-      <rect x="6" y="8" width="2" height="2" fill="currentColor" />
-      <rect x="12" y="8" width="2" height="2" fill="currentColor" />
-      <path d="M9 11h2v1h2v1H7v-1h2v-1Z" fill="currentColor" />
-    </svg>
-  );
+  return (<svg className={`${className ?? "h-8 w-8"} shrink-0 text-white`} viewBox="0 0 24 24" aria-label="剪辑工作台标志" role="img" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M3 9h18M9 3 6 9m10-6-3 6m-3 3 6 3-6 3v-6Z"/></svg>);
 }
 
 function formatTime(value: number) {
