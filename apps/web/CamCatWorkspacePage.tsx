@@ -1854,8 +1854,8 @@ function AgentChatPanel({ workspace }: { workspace: WorkspaceController }) {
           {!workspace.editingSession && !workspace.agentRun && !workspace.progressLabel && (
             <div className="assistant-welcome">
               <h3>这次想怎么剪？</h3>
-              <p>上传原片或描述要找的素材，确认剪辑方案后再导出。</p>
-              {["保留开头 20 秒，去掉片尾", "把旁白译成英文并配音", "找一段城市夜景作为片头"].map(example =>
+              <p>上传原片，或描述想看的画面。选择自动创作时，审片通过后会自动导出。</p>
+              {["自动创作一条 6 秒短片，从雨滴特写切到雨后的街道，加上字幕和轻柔配乐。", "保留开头 20 秒，去掉片尾", "把旁白译成英文并配音"].map(example =>
                 <button type="button" key={example} onClick={() => { workspace.setQuery(example); workspace.focusAssistant(); }}>
                   {example}<ChevronRight className="h-4 w-4" />
                 </button>)}
@@ -1869,8 +1869,23 @@ function AgentChatPanel({ workspace }: { workspace: WorkspaceController }) {
           )}
           {review && <div className="space-y-2 rounded-[12px] border border-[#24272a] bg-[#0c0d0e] p-3 text-[12px] leading-relaxed text-[#a8b8c4]">
             <p role="status" className="text-[#e1e7ec]">{review.summary}</p>
-            <p>预览 {review.previews} 次 · 抽检 {review.checked_frames} 帧
-              {review.semantic_shot ? ` · 第${review.semantic_shot} 个镜头已核对画面要求` : " · 重复画面和字幕位置"}</p>
+            {review.scenes ? <>
+              <p>全片审看 {review.previews} 次 · {review.scenes.length} 个镜头
+                {review.audio && (review.audio.silent ? " · 静音" : ` · 峰值 ${review.audio.peak_db} dBFS`)}</p>
+              <p>{review.story}</p>
+              <details>
+                <summary className="cursor-pointer text-sky-300">查看分镜和修改记录</summary>
+                {review.scenes.map(scene => <div key={scene.shot} className="mt-2 border-t border-white/10 pt-2">
+                  <p className="text-[#e1e7ec]">{scene.start_s.toFixed(2)}–{scene.end_s.toFixed(2)} 秒 · {
+                    scene.origin === "user_upload" ? "上传原片" : scene.origin === "licensed_library" ? "授权素材" : "生成画面"}</p>
+                  <p>分镜 · {scene.picture}</p>
+                  <p>成片画面 · {review.observations?.find(o => o.shot === scene.shot)?.evidence}</p>
+                </div>)}
+                {review.rounds.map((trial, i) => <p key={i} className="mt-2">
+                  {trial.accepted ? "已采用" : "已撤回"} · {trial.reason}</p>)}
+              </details>
+            </> : <p>预览 {review.previews} 次 · 抽检 {review.checked_frames} 帧
+              {review.semantic_shot ? ` · 第${review.semantic_shot} 个镜头已核对画面要求` : " · 重复画面和字幕位置"}</p>}
             {review.initial.map((issue, index) => {
               const open = review.remaining.some(item =>
                 item.kind === issue.kind && item.segment_id === issue.segment_id);

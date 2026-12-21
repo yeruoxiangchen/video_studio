@@ -25,6 +25,14 @@ def _explicit_policy(text: str, english: str, chinese: str) -> str | None:
     text = text.replace("’", "'")
     text = re.sub(r"\b(?:do\s+not|don't)\s+(?:remove|disable)\b", "keep", text, flags=re.IGNORECASE)
     text = re.sub(r"不要(?:去掉|移除|关闭)", "保留", text)
+    # A new Chinese instruction ends the preceding prohibition. Keep enumerations
+    # such as "不要转场、字幕和音乐" and "no captions, music or transitions" intact.
+    text = re.sub(
+        r"[，,]\s*(?=(?:字幕|音乐|配乐|转场)(?:[和与、及](?:字幕|音乐|配乐|转场))*"
+        r"\s*(?:保持|保留|原样|不变|写|用|为|设|改|加|要|采用|使用|选择|舒缓|轻柔))",
+        "。",
+        text,
+    )
     noun = rf"(?:\b(?:{english})\b|{chinese})"
     negative = (
         r"(?:\bno\b|\bwithout\b|\bavoid\b|\bremove\b|\bdisable\b|\bdo\s+not\b|\bdon't\b"

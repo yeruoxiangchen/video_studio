@@ -1634,6 +1634,10 @@ def _sse(event: str, payload: dict[str, Any], event_id: int | None = None) -> st
 
 
 def _node_message(node: str, state: dict[str, Any]) -> str:
+    if node == "plan_film":
+        return f"已规划 {len(state['film_plan']['scenes'])} 个镜头，正在准备素材。"
+    if node == "assemble_film":
+        return "初剪已完成，正在审看画面和检查音轨。"
     if node == "review_cut":
         return str(state["cut_review"]["summary"])
     if node == "videostudio":
@@ -1841,6 +1845,7 @@ def _redact_graph_state(state: dict[str, Any]) -> dict[str, Any]:
         "source_materials",
         "domain_commands",
         "simulated_document",
+        "film_plan",
         "visual_feedback",
         "generated_video_source",
         "generated_followup_source",

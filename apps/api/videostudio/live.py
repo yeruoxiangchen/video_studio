@@ -18,7 +18,8 @@ from typing import Any
 from camcat.agent.errors import AgentInputError
 from camcat.agent.trace import record_tool
 from camcat.agent.visual_edit import primary_segments
-from camcat.domain.commands import DomainEditCommand
+from camcat.domain.commands import DomainEditCommand, UpdateTextSegment
+from camcat.domain.project import TextTrack
 from camcat.domain.reducer import reduce_commands
 from camcat.editing.linked_audio import (
     linked_background_audio_commands,
@@ -35,7 +36,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import Tool
 
 from videostudio.draft import EditReceipt
-from videostudio.mcp_utils import READ
+from videostudio.mcp_utils import READ, WRITE
 from videostudio.server import describe, register_edit_tools
 
 
@@ -177,6 +178,24 @@ def execute_edits(
     pending = PendingEdit(session)
     server = FastMCP("videostudio", log_level="WARNING")
     register_edit_tools(server, pending)
+    revision = _caption_revision(instruction)
+    if revision:
+
+        @server.tool(annotations=WRITE)
+        def rewrite_caption(base_version: int, index: int, text: str) -> EditReceipt:
+            """Replace one explicitly identified caption in chronological order."""
+            current = pending.current(base_version)
+            tracks = [
+                t for t in current.state.timeline.tracks if isinstance(t, TextTrack) and t.segments
+            ]
+            if len(tracks) != 1 or not 1 <= index <= len(tracks[0].segments):
+                raise ValueError("需要唯一字幕轨和有效的字幕序号。")
+            cue = sorted(tracks[0].segments, key=lambda s: s.start_us)[index - 1]
+            return pending.commit(
+                current,
+                "rewrite_caption",
+                [UpdateTextSegment(segment_id=cue.segment_id, text=text)],
+            )
 
     @server.tool(annotations=READ)
     def get_timeline() -> dict[str, Any]:
@@ -186,7 +205,7 @@ def execute_edits(
     async def run(client: ClientSession) -> list[DomainEditCommand]:
         catalog = {t.name: t for t in (await client.list_tools()).tools if t.name != "get_timeline"}
         timeline = await invoke(client, "get_timeline", {})
-        plan = actions
+        plan = [revision] if revision else actions
         if plan is None:
             if llm is None:
                 raise ValueError("A planner is required for natural language edits")
@@ -230,7 +249,23 @@ def _literal_caption(instruction: str) -> dict[str, Any] | None:
     }
 
 
+def _caption_revision(instruction: str) -> dict[str, Any] | None:
+    match = re.fullmatch(
+        r"\s*(?:请)?(?:把|将)?第\s*([1-9]\d*|[一二三四五六七八九十])\s*[条句个]字幕"
+        r"(?:改为|改成|换成|替换为)\s*[：:]?\s*([「『“\"])([^「『“\"」』”]+)([」』”\"])"
+        r"(?:[，,]?(?:保留其他镜头和配乐|其余不变|其他不变))?"
+        r"(?:[，,]?(?:再|然后|并)?导出(?:视频|成片|MP4)?)?[。.]?\s*",
+        instruction,
+    )
+    if not match or dict(zip('「『“"', '」』”"', strict=True))[match[2]] != match[4]:
+        return None
+    index = int(match[1]) if match[1].isdigit() else "零一二三四五六七八九十".index(match[1])
+    return {"tool": "rewrite_caption", "text": match[3], "index": index}
+
+
 def eligible(instruction: str) -> bool:
+    if _caption_revision(instruction):
+        return True
     text = mask_quoted_text(instruction)
     if negated_prefix(text) or re.search(
         r"自动剪|生成|搜[索寻]|找.{0,8}素材|配音|翻译|调色|变速|删除|"

@@ -8,7 +8,7 @@ import time
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
@@ -37,6 +37,7 @@ from camcat.agent.contract import (
     refinement_proposal_schema,
 )
 from camcat.agent.cut_review import review_request
+from camcat.agent.direction import FilmPlan, Policy, direct_request
 from camcat.agent.errors import AgentInputError, EditPlanRejected
 from camcat.agent.intent import EmptyProjectAction, RequirementIntent
 from camcat.agent.narrative import narrative_ordering_requested
@@ -190,6 +191,9 @@ from camcat.services.visual_edit_review import VisualEditReviewer
 from camcat.timeline.compiler import TimelineCompilerV2
 from camcat.timeline.frames import us_range_to_frames
 
+if TYPE_CHECKING:
+    from videostudio.director import Director
+
 
 class VisibleTimelineError(ValueError):
     """A planned text/audio track would fail the native compiler's visible bounds."""
@@ -219,6 +223,7 @@ class CamCatState(TypedDict, total=False):
     domain_commands: list[dict[str, Any]]
     simulated_document: dict[str, Any]
     cut_review: dict[str, Any]
+    film_plan: dict[str, Any]
     final_answer: str
     route_sequence: list[str]
     node_trace: list[dict[str, Any]]
@@ -320,15 +325,23 @@ class CamCatGraph:
         if videostudio_mcp_enabled:
             from videostudio.live import eligible
 
+            graph.add_node("plan_film", self._traced("plan_film", self.plan_film))
+            graph.add_node("assemble_film", self._traced("assemble_film", self.assemble_film))
+            graph.add_edge("plan_film", "assemble_film")
+            graph.add_edge("assemble_film", "review_cut")
+
             def start_edit(state: CamCatState) -> str:
                 if (
                     state.get("mode") != "edit"
                     or not state.get("current_document")
-                    or state.get("query_image_base64")
                     or state.get("defer_render")
                 ):
                     return "general"
                 instruction = state.get("query_text", "")
+                if direct_request(instruction):
+                    return "film"
+                if state.get("query_image_base64"):
+                    return "general"
                 if review_request(instruction):
                     return "cut"
                 return "tools" if eligible(instruction) else "general"
@@ -337,7 +350,12 @@ class CamCatGraph:
             graph.add_conditional_edges(
                 START,
                 start_edit,
-                {"tools": "videostudio", "general": "understand_requirement", "cut": "review_cut"},
+                {
+                    "tools": "videostudio",
+                    "general": "understand_requirement",
+                    "cut": "review_cut",
+                    "film": "plan_film",
+                },
             )
             graph.add_conditional_edges(
                 "videostudio",
@@ -2881,6 +2899,11 @@ class CamCatGraph:
         requested = requests_export(state.get("query_text", ""))
         if state.get("defer_render") or state.get("intent", {}).get("preview_only"):
             return False
+        if state.get("film_plan"):
+            return (
+                Policy.read(state.get("query_text", "")).export
+                and state.get("cut_review", {}).get("remaining") == []
+            )
         if state.get("planning_recovery") == "timeline_edit" and not state.get("domain_commands"):
             return False
         return requested is True or (
@@ -2889,6 +2912,52 @@ class CamCatGraph:
 
     def _delivery_route(self, state: CamCatState) -> str:
         return "cut" if self.videostudio_mcp_enabled and self.will_export(state) else "accept"
+
+    def _director(self, state: CamCatState) -> Director:
+        from videostudio.director import Director
+
+        if self.review_store is None or self.preview_root is None or self.visual_reviewer is None:
+            raise AgentInputError(
+                "自动创作需要配置存储、预览目录和多模态审片服务。", code="director_config"
+            )
+        return Director(
+            state["session_id"],
+            state["base_version"],
+            state["query_text"],
+            Policy.read(state["query_text"]),
+            root=self.preview_root,
+            store=self.review_store,
+            llm=self.llm,
+            reviewer=self.visual_reviewer,
+            retrieval=self.retrieval if self.library_retrieval_enabled else None,
+            generator=self.video_generation,
+            initial_image=state.get("query_image_base64"),
+        )
+
+    def plan_film(self, state: CamCatState) -> dict[str, Any]:
+        project = EditingProjectV2.model_validate(state["current_document"])
+        plan = self._director(state).plan(project)
+        return {
+            "film_plan": plan.model_dump(mode="json"),
+            "route_sequence": ["plan_film"],
+            "intent": RequirementIntent(search_query="", operation_scope="structural").model_dump(
+                mode="json"
+            ),
+        }
+
+    def assemble_film(self, state: CamCatState) -> dict[str, Any]:
+        project = EditingProjectV2.model_validate(state["current_document"])
+        canvas = _canvas_for_ratio(requested_aspect_ratio(state["query_text"]), project.canvas)
+        commands = self._director(state).assemble(
+            project, FilmPlan.model_validate(state["film_plan"]), canvas
+        )
+        draft = reduce_commands(project, commands).project if commands else project
+        changes: CamCatState = {
+            "domain_commands": [c.model_dump(mode="json") for c in commands],
+            "simulated_document": draft.model_dump(mode="json", by_alias=True),
+        }
+        validated = self.validate_project({**state, **changes}) if commands else dict(changes)
+        return {**validated, "route_sequence": [*state["route_sequence"], "assemble_film"]}
 
     def review_cut(self, state: CamCatState) -> dict[str, Any]:
         from videostudio.review import review_cut
@@ -2905,14 +2974,20 @@ class CamCatGraph:
             state=project,
             updated_at=datetime.now(UTC),
         )
-        corrections, report = review_cut(
-            snapshot,
-            root=self.preview_root,
-            store=self.review_store,
-            reviewer=self.visual_reviewer,
-            target=request.target if request else self._visual_requirement(state),
-            repair=bool(request and request.repair),
-        )
+        if state.get("film_plan"):
+            corrections, detail = self._director(state).review(
+                project, FilmPlan.model_validate(state["film_plan"])
+            )
+        else:
+            corrections, report = review_cut(
+                snapshot,
+                root=self.preview_root,
+                store=self.review_store,
+                reviewer=self.visual_reviewer,
+                target=request.target if request else self._visual_requirement(state),
+                repair=bool(request and request.repair),
+            )
+            detail = {**report.model_dump(mode="json"), "summary": report.summary()}
         draft = reduce_commands(project, corrections).project if corrections else project
         updates: CamCatState = {
             "intent": state.get("intent")
@@ -2925,8 +3000,8 @@ class CamCatGraph:
             ],
             "simulated_document": draft.model_dump(mode="json", by_alias=True),
             "route_sequence": [*state.get("route_sequence", []), "review_cut"],
-            "cut_review": {**report.model_dump(mode="json"), "summary": report.summary()},
-            "final_answer": (state.get("final_answer", "") + " " + report.summary()).strip(),
+            "cut_review": detail,
+            "final_answer": (state.get("final_answer", "") + " " + detail["summary"]).strip(),
         }
         if corrections:
             validated = self.validate_project({**state, **updates})

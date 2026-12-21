@@ -113,7 +113,11 @@ export type CutReview = {
   semantic_shot: number | null;
   initial: CutFinding[];
   remaining: CutFinding[];
-  rounds: { tool: string; target: string; accepted: boolean; remaining: CutFinding[] }[];
+  rounds: { tool: string; target: string; accepted: boolean; remaining: CutFinding[]; reason?: string }[];
+  scenes?: { shot: number; picture: string; start_s: number; end_s: number; origin: string }[];
+  story?: string;
+  observations?: { shot: number; verdict: string; evidence: string }[];
+  audio?: { silent: boolean; peak_db: number; rms_db: number; clipped: boolean };
 };
 
 export type NodeTraceItem = {

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 const api = process.env.CAMCAT_E2E_API_BASE ?? "http://127.0.0.1:18960";
 const media = process.env.VIDEOSTUDIO_E2E_MEDIA;
 const generate = process.env.VIDEOSTUDIO_E2E_GENERATE === "1";
+const direct = process.env.VIDEOSTUDIO_DIRECTOR_BRIEF;
 
 async function openProject(page: Page) {
   const name = "videostudio " + Date.now();
@@ -54,8 +55,7 @@ async function checkRender(page: Page, request: APIRequestContext, jobId: string
     "-of", "csv=p=0", path], { encoding: "utf8" }).trim());
 }
 
-test("upload, edit with Qwen via MCP, reject stale update, export and download", async ({page, request}, info) => {
-  test.skip(!media, "requires licensed footage of at least four seconds");
+async function enterUploadedProject(page: Page, request: APIRequestContext) {
   await openProject(page);
   const uploaded = page.waitForResponse(r => r.request().method() === "POST" &&
     r.url().endsWith("/api/v1/source-media"));
@@ -72,6 +72,28 @@ test("upload, edit with Qwen via MCP, reject stale update, export and download",
   }, {timeout: 320_000, intervals: [1000, 2000, 4000]}).toBe("succeeded");
   await expect(page.getByText(/未写入素材库或向量库/)).toBeVisible();
   await page.getByRole("button", { name: "进入编辑计划", exact: true }).click();
+}
+
+test("director saves a draft for an impossible subject without changing user sourcing constraints", async ({page, request}) => {
+  test.skip(!media || process.env.VIDEOSTUDIO_DIRECTOR_TEST !== "1",
+    "requires real MDN red flower footage and vision service");
+  await enterUploadedProject(page, request);
+  const draft = await edit(page, request,
+    "自动创作一条4秒短片，一个镜头。只用我上传的素材。画面必须出现一辆蓝色公交车。不要配乐，不要字幕，导出视频。");
+  expect(draft.session.state.timeline.tracks).toHaveLength(1);
+  expect(draft.review.scenes[0].origin).toBe("user_upload");
+  expect(draft.review.remaining).toContainEqual(expect.objectContaining({kind: "visual_mismatch", shot: 1}));
+  expect(draft.tools).toContain("inspect_video");
+  for (const tool of ["generate_video", "search_library", "render_video", "compose_music"]) {
+    expect(draft.tools).not.toContain(tool);
+  }
+  expect(draft.render_job_id).toBeFalsy();
+  await expect(page.getByText(/保留草稿，自动导出暂停/).first()).toBeVisible();
+});
+
+test("upload, edit with Qwen via MCP, reject stale update, export and download", async ({page, request}, info) => {
+  test.skip(!media, "requires licensed footage of at least four seconds");
+  await enterUploadedProject(page, request);
   const first = await edit(page, request, "把第1个镜头裁剪到0.4秒至3.4秒，再在0.4秒到2.6秒添加字幕「风吹花开」。");
   expect(first.tools).toEqual(["get_timeline", "cut_clip", "add_subtitle"]);
   const tracks = first.session.state.timeline.tracks;
@@ -173,4 +195,49 @@ test("generate a new shot through MCP and export", async ({page, request}, info)
   expect(result.session.state.sources.some((s: {origin:string}) => s.origin === "generated_video")).toBe(true);
   const duration = await checkRender(page, request, result.render_job_id, info.outputPath("generated.mp4"));
   expect(duration).toBeGreaterThan(1.8);
+});
+
+test("direct a complete film, inspect actual cuts and revise the exported version", async ({page, request}, info) => {
+  test.skip(!direct, "requires a real director brief and model services");
+  await openProject(page);
+  const result = await edit(page, request, direct!);
+  expect(result.review, JSON.stringify(result.tools)).toBeTruthy();
+  expect(result.review.remaining, JSON.stringify(result.review)).toEqual([]);
+  expect(result.review.scenes).toHaveLength(2);
+  expect(result.review.observations).toHaveLength(2);
+  expect(result.review.audio.silent).toBe(false);
+  expect(result.tools).toContain("assemble_timeline");
+  expect(result.tools).toContain("compose_music");
+  expect(result.tools).toContain("generate_video");
+  if (process.env.VIDEOSTUDIO_REQUIRE_LIBRARY === "1") {
+    expect(result.tools).toContain("search_library");
+    expect(result.review.scenes[0].origin).toBe("licensed_library");
+  }
+  expect(result.tools.at(-1)).toBe("render_video");
+  expect(result.session.state.timeline.tracks.find((t: {type: string}) => t.type === "text").segments).toHaveLength(2);
+  const duration = await checkRender(page, request, result.render_job_id, info.outputPath("film.mp4"));
+  expect(Math.abs(duration - 4)).toBeLessThan(.06);
+  await expect(page.getByText(/全片审看/).first()).toBeVisible();
+  const later = await edit(page, request, "把第一条字幕改为「花语」，保留其他镜头和配乐。", 1);
+  expect(later.session.state_version).toBe(result.session.state_version + 1);
+  expect(later.tools).toContain("rewrite_caption");
+  const expected = structuredClone(result.session.state.timeline);
+  expected.tracks.find((t: {type: string}) => t.type === "text").segments[0].text = "花语";
+  expect(later.session.state.timeline).toEqual(expected);
+  if (process.env.VIDEOSTUDIO_REGENERATE === "1") {
+    const repaired = await edit(page, request,
+      "自动优化成片。第一个镜头保留红色花苞，只把第二个镜头的画面改为一朵黄色的向日葵。" +
+      "请重新生成第二个镜头，禁止检索素材库，字幕与音乐保持原样。导出视频。");
+    expect(repaired.review.remaining, JSON.stringify(repaired.review)).toEqual([]);
+    expect(repaired.review.rounds).toContainEqual(expect.objectContaining({tool: "generate_video", accepted: true}));
+    expect(repaired.tools).toContain("replace_clip");
+    expect(repaired.tools).not.toContain("search_library");
+    const original = expected.tracks.find((t: {type: string}) => t.type === "video").segments;
+    const current = repaired.session.state.timeline.tracks.find((t: {type: string}) => t.type === "video").segments;
+    expect(current[0]).toEqual(original[0]);
+    expect(current[1].source_id).not.toEqual(original[1].source_id);
+    const other = (t: {type: string}) => t.type !== "video";
+    expect(repaired.session.state.timeline.tracks.filter(other)).toEqual(expected.tracks.filter(other));
+    await checkRender(page, request, repaired.render_job_id, info.outputPath("revised.mp4"));
+  }
 });

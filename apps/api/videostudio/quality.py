@@ -24,6 +24,11 @@ class Finding(StrictModel):
         "subtitle_face",
         "visual_mismatch",
         "visual_uncertain",
+        "narrative",
+        "pacing",
+        "caption_content",
+        "silent_audio",
+        "audio_level",
     ]
     segment_id: str
     shot: int
@@ -37,10 +42,19 @@ class Finding(StrictModel):
 
 
 class Trial(StrictModel):
-    tool: Literal["update_subtitle", "replace_clip"]
+    tool: Literal[
+        "update_subtitle",
+        "replace_clip",
+        "search_library",
+        "generate_video",
+        "swap_shots",
+        "adjust_pacing",
+        "mix_audio",
+    ]
     target: str
     accepted: bool
     remaining: list[Finding]
+    reason: str = ""
 
 
 class CutReport(StrictModel):

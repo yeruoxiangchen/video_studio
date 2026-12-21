@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any
 
 from camcat.agent.errors import AgentInputError
 from camcat.domain.project import MediaSourceRef, StrictModel
 from camcat.media.orbit import OrbitMotion
 from mcp import ClientSession
 from mcp.server.fastmcp import FastMCP
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from videostudio.live import connected, invoke
-from videostudio.mcp_utils import WRITE
+from videostudio.mcp_utils import READ, WRITE
 
 Delivery = tuple[int, dict[str, Any], str | None]
 
@@ -37,9 +37,9 @@ class Export(StrictModel):
 
 
 def _dispatch[T](
-    name: Literal["generate_video", "render_orbit", "render_video"],
+    name: str,
     version: int,
-    payload: Shot | Orbit | Export,
+    payload: BaseModel,
     operation: Callable[..., T],
     receipt: Callable[[T], dict[str, Any]],
 ) -> T:
@@ -50,7 +50,13 @@ def _dispatch[T](
     failure: list[Exception] = []
     requested = payload.model_dump(mode="json")
 
-    @server.tool(name=name, annotations=WRITE)
+    @server.tool(
+        name=name,
+        annotations=READ
+        if name
+        in {"search_clips", "search_library", "inspect_video", "compare_versions", "render_preview"}
+        else WRITE,
+    )
     async def run(base_version: int, parameters: dict[str, Any]) -> dict[str, Any]:
         """Execute the graph-approved operation once on the pinned project version."""
         if base_version != version or parameters != requested or result or failure:
@@ -76,6 +82,11 @@ def _dispatch[T](
         return result[0]
 
     return connected(server, call)
+
+
+def authorized[T](name: str, version: int, payload: BaseModel, operation: Callable[[], T]) -> T:
+    """The validated parameters and their pre-authorized implementation are bound for one call."""
+    return _dispatch(name, version, payload, lambda **_: operation(), lambda _: {"completed": True})
 
 
 def generate_source(
