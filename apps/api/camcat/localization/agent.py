@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from camcat.agent.scoped_edit import ClipGain, literal_timeline_edit
 from camcat.domain.project import AudioTrack, EditingProjectV2, VideoSegment, VideoTrack
+from camcat.domain.shotcut import Plan as ShotcutPlan
 from camcat.editing.policies import explicit_source_range
 from camcat.editing.spoken_edges import quoted_edge_trim
 from camcat.editing.text import instruction_clauses, mask_quoted_text, negated_prefix
@@ -37,6 +38,7 @@ class AfterEditLocalization(LocalizationAction):
 
 class StreamEditRequest(AgentEditRequest):
     after_edit: AfterEditLocalization | None = None
+    shotcut_plan: ShotcutPlan | None = None
 
 
 class AgentDispatchResponse(BaseModel):

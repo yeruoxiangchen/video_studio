@@ -19,7 +19,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN if [ "$CAMCAT_PREBUILT_RUNTIME" != "true" ]; then \
       apt-get update \
-      && apt-get install -y --no-install-recommends ffmpeg curl libgomp1 fonts-noto-cjk \
+      && apt-get install -y --no-install-recommends ffmpeg curl libgomp1 fonts-noto-cjk melt \
+      && rm -rf /var/lib/apt/lists/*; \
+    elif ! command -v melt >/dev/null; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends melt fonts-noto-cjk \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 
@@ -42,7 +46,7 @@ RUN if [ "$CAMCAT_INSTALL_TTS" = "true" ]; then \
     fi
 RUN pip install --no-deps --timeout 120 --retries 2 -r requirements.planning.txt
 RUN pip install --no-deps --timeout 120 --retries 2 -r requirements.presentation.txt
-RUN pip install -c requirements.studio.txt --timeout 120 --retries 2 "mcp==1.30.0"
+RUN pip install -c requirements.studio.txt --timeout 120 --retries 2 "mcp==1.30.0" "shotcut-mcp==0.2.1"
 COPY apps/api ./apps/api
 COPY tests ./tests
 COPY scripts ./scripts

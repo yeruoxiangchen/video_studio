@@ -109,7 +109,7 @@ class Worker:
     def bootstrap(self) -> None:
         Path(self.settings.runtime_dir).mkdir(parents=True, exist_ok=True)
         self.object_store.ensure_bucket()
-        if self.settings.worker_role != "render":
+        if self.settings.worker_role != "render" and self.settings.library_retrieval_enabled:
             self.milvus.ensure_collection()
         self.capabilities = inspect_capabilities(
             Path(self.settings.runtime_dir),
@@ -191,6 +191,16 @@ class Worker:
                     if raw_session:
                         session_id = UUID(str(raw_session))
                         self.object_store.delete_prefix(f"temporary/localization/{session_id}/")
+            # An editing session can have several derivative archives, including
+            # jobs that never published a result. Remove all before redaction.
+            expired_sessions = repository.db.scalars(
+                select(EditingSession.id).where(
+                    EditingSession.transient_expires_at <= cutoff,
+                    EditingSession.expired_at.is_(None),
+                )
+            ).all()
+            for expired_id in expired_sessions:
+                self.object_store.delete_prefix(f"temporary/localization/{expired_id}/shotcut/")
             repository.redact_expired(now=cutoff)
             expired_evidence = repository.db.scalars(
                 select(Job).where(
@@ -316,7 +326,7 @@ class Worker:
                 return result
             raise ValueError(f"unsupported job kind: {job.kind}")
         finally:
-            if job.kind != JobKind.RENDER:
+            if job.kind != JobKind.RENDER or job.payload.get("renderer") == "shotcut":
                 shutil.rmtree(job_dir, ignore_errors=True)
 
     def _source_visual(
@@ -560,6 +570,9 @@ class Worker:
         }
 
     def ingest(self, job: Job, jobs: JobRepository) -> dict[str, Any]:
+        # With interactive search off, only explicit library imports need the index.
+        if not self.settings.library_retrieval_enabled:
+            self.milvus.ensure_collection()
         asset_id = UUID(str(job.payload["asset_id"]))
         db = jobs.db
         asset = db.get(Asset, asset_id)
@@ -723,7 +736,8 @@ class Worker:
         db = jobs.db
         session_id = UUID(str(job.payload["session_id"]))
         version_number = int(job.payload["version"])
-        if db.get(EditingSession, session_id) is None:
+        session = db.get(EditingSession, session_id)
+        if session is None:
             raise LookupError("editing session no longer exists")
         version = db.scalar(
             select(StateVersion).where(
@@ -791,6 +805,29 @@ class Worker:
         verify_compiled_timeline(timeline)
         jobs.checkpoint(job, "compiled_verified")
 
+        shotcut = job.payload.get("renderer") == "shotcut"
+        if shotcut:
+            from videostudio.shotcut_delivery import needs_mixdown, publish
+
+            def export_shotcut(original_render: Path | None) -> dict[str, Any]:
+                return publish(
+                    job=job,
+                    jobs=jobs,
+                    store=self.object_store,
+                    timeline=timeline,
+                    sources=sources,
+                    job_dir=job_dir,
+                    original_render=original_render,
+                    expires_at=session.transient_expires_at,
+                    timeout=self.settings.render_timeout_seconds,
+                    heartbeat=lambda: jobs.update_progress(
+                        job, max(job.progress, 0.5), lease_seconds=self.settings.job_lease_seconds
+                    ),
+                )
+
+            if not needs_mixdown(timeline):
+                return export_shotcut(None)
+
         build_root = job_dir / "build"
         if build_root.exists():
             build = verify_render_build(build_root)
@@ -851,6 +888,8 @@ class Worker:
                 "duration_delta_seconds": verification.duration_delta_seconds,
             },
         )
+        if shotcut:
+            return export_shotcut(output)
         output_key = f"renders/{session_id}/v{version_number}/{job.id}.mp4"
         self.object_store.upload_file(output, output_key, "video/mp4")
         subtitle_key = None

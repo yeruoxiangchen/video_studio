@@ -153,7 +153,8 @@ services = Services(settings)
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     Path(settings.runtime_dir).mkdir(parents=True, exist_ok=True)
     services.object_store.ensure_bucket()
-    services.milvus.ensure_collection()
+    if settings.library_retrieval_enabled:
+        services.milvus.ensure_collection()
     yield
 
 
@@ -275,8 +276,8 @@ def live() -> dict[str, str]:
 def ready(db: Session = Depends(get_db)) -> dict[str, str]:
     db.execute(text("SELECT 1"))
     services.object_store.healthcheck()
-    services.milvus.healthcheck()
     if settings.library_retrieval_enabled:
+        services.milvus.healthcheck()
         services.embedding.healthcheck()
         services.reranker.healthcheck()
     services.llm.healthcheck()
@@ -653,6 +654,19 @@ def _job_response(job: Job) -> JobResponse:
         result["download_url"] = services.object_store.signed_download_url(
             str(result["output_key"]), f"video-{job.id}.mp4"
         )
+    if result and result.get("shotcut_archive_key"):
+        remaining = 3600
+        if expires_at := result.get("shotcut_expires_at"):
+            remaining = min(
+                remaining,
+                int((datetime.fromisoformat(expires_at) - datetime.now(UTC)).total_seconds()),
+            )
+        if remaining > 0:
+            result["shotcut_download_url"] = services.object_store.signed_download_url(
+                str(result["shotcut_archive_key"]),
+                f"shotcut-{job.id}.zip",
+                expires_seconds=remaining,
+            )
     if result and result.get("subtitle_key"):
         result["subtitle_url"] = services.object_store.signed_url(str(result["subtitle_key"]))
         if job.kind in {JobKind.TRANSLATE_SUBTITLES, JobKind.DUB_SUBTITLES}:
@@ -1022,12 +1036,17 @@ def list_editing_sessions(
 @app.get("/api/v1/editing/sessions/{session_id}", response_model=EditingSessionResponse)
 def get_editing_session(session_id: UUID, db: Db, owner_id: Owner) -> EditingSessionResponse:
     session, state = StateRepository(db).current(session_id, owner_id=owner_id)
+    base_key = delivery_key(session_id, state.version)
     job_id = db.scalar(
-        select(Job.id).where(
+        select(Job.id)
+        .where(
             Job.owner_id == owner_id,
             Job.kind == JobKind.RENDER,
-            Job.idempotency_key == delivery_key(session_id, state.version),
+            (Job.idempotency_key == base_key)
+            | Job.idempotency_key.startswith(base_key + ":shotcut:"),
         )
+        .order_by(Job.created_at.desc())
+        .limit(1)
     )
     return _editing_session_response(
         db, session, version=state.version, document=state.document
@@ -1196,6 +1215,17 @@ def dispatch_editing_agent(
     session, version, project = current_localization(session_id, db, owner_id)
     if request.base_version != version.version:
         raise PatchConflict(expected_version=request.base_version, current_version=version.version)
+    if services.settings.videostudio_mcp_enabled:
+        from videostudio.shotcut import requested
+
+        if requested(request.instruction):
+            return AgentDispatchResponse(
+                action="edit",
+                message="按当前草稿准备 Shotcut 工程。",
+                session=_editing_session_response(
+                    db, session, version=version.version, document=version.document
+                ),
+            )
     action = resolve_action(request.instruction, project, services.llm)
     if action.action in {"edit", "clarify"}:
         return AgentDispatchResponse(
@@ -1391,6 +1421,11 @@ def run_editing_agent(
 def stream_editing_agent(
     session_id: UUID, request: StreamEditRequest, db: Db, owner_id: Owner
 ) -> StreamingResponse:
+    if request.shotcut_plan is not None:
+        if not services.settings.videostudio_mcp_enabled:
+            raise HTTPException(status_code=409, detail="当前服务尚未开启 Shotcut。")
+        if request.after_edit or request.query_image_base64:
+            raise HTTPException(status_code=422, detail="按参数剪辑时请单独提交参考图或译制需求。")
     if request.after_edit:
         _check_dubbing_support(request.after_edit)
     repository = StateRepository(db)
@@ -1473,6 +1508,9 @@ def stream_editing_agent(
                     owner_id=owner_id,
                     persistence_reason=request.instruction,
                     defer_render=bool(request.after_edit),
+                    shotcut_plan=request.shotcut_plan.model_dump(mode="json")
+                    if request.shotcut_plan is not None
+                    else None,
                 )
             ):
                 final_state = cast(CamCatState, state)
@@ -1634,6 +1672,9 @@ def _sse(event: str, payload: dict[str, Any], event_id: int | None = None) -> st
 
 
 def _node_message(node: str, state: dict[str, Any]) -> str:
+    if node == "shotcut_edit":
+        count = len(state["shotcut_plan"]["actions"])
+        return f"已规划 {count} 项操作，正在为 Shotcut 准备工程和成片。"
     if node == "plan_film":
         return f"已规划 {len(state['film_plan']['scenes'])} 个镜头，正在准备素材。"
     if node == "assemble_film":
@@ -1846,6 +1887,7 @@ def _redact_graph_state(state: dict[str, Any]) -> dict[str, Any]:
         "domain_commands",
         "simulated_document",
         "film_plan",
+        "shotcut_plan",
         "visual_feedback",
         "generated_video_source",
         "generated_followup_source",

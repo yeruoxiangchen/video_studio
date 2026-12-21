@@ -74,6 +74,53 @@ async function enterUploadedProject(page: Page, request: APIRequestContext) {
   await page.getByRole("button", { name: "进入编辑计划", exact: true }).click();
 }
 
+test("Shotcut edits the upload through the external MCP and returns an editable project", async ({page, request}, info) => {
+  test.skip(!media || process.env.VIDEOSTUDIO_SHOTCUT_TEST !== "1");
+  await enterUploadedProject(page, request);
+  const brief = "用 Shotcut 裁剪第一个镜头，只保留第 0.5 秒到第 3.5 秒，给这个镜头提亮 10%。";
+  const data = await edit(page, request, brief);
+  const duration = await checkRender(page, request, data.render_job_id, info.outputPath("edited.mp4"));
+  expect(Math.abs(duration - 3)).toBeLessThan(0.1);
+  const {result} = await (await request.get(api + "/api/v1/jobs/" + data.render_job_id)).json();
+  expect(result.shotcut_tools).toEqual(expect.arrayContaining(["trim_clip", "apply_filter", "render"]));
+  expect(result.shotcut_plan.actions).toContainEqual({tool: "brightness", shot: 1, level: 1.1});
+  const downloaded = page.waitForEvent("download");
+  await page.getByRole("link", {name: "下载 Shotcut 工程"}).click();
+  const path = info.outputPath("shotcut.zip");
+  await (await downloaded).saveAs(path);
+  expect(execFileSync("unzip", ["-Z1", path], {encoding:"utf8"})).toContain("edit.mlt");
+  await page.getByRole("button", {name:"Shotcut 直接处理"}).click();
+  await page.getByRole("button", {name:"载入上次操作"}).click();
+  await expect(page.getByText(/只保留镜头内的一段 ·/)).toBeVisible();
+  await page.getByRole("button", {name:"清空操作"}).click();
+  await page.getByLabel("处理方式").selectOption("remove_segment");
+  await page.getByLabel("开始秒数").fill("0.5");
+  await page.getByLabel("结束秒数").fill("3.5");
+  await page.getByRole("button", { name:"添加操作" }).click();
+  await page.getByLabel("处理方式").selectOption("title");
+  await page.getByLabel("文字内容").fill("春天");
+  await page.getByLabel("开始秒数").fill("0");
+  await page.getByLabel("结束秒数").fill("1.5");
+  await page.getByRole("button", { name:"添加操作" }).click();
+  const stream = page.waitForResponse(r => r.url().endsWith("/agent/stream") && r.request().method() === "POST");
+  await page.getByRole("button", { name:"按参数导出" }).click();
+  const response = await stream;
+  const events = await response.text();
+  const next = JSON.parse(/event: completed\r?\ndata: (.+)/.exec(events)![1]);
+  expect(next.session.state_version).toBe(data.session.state_version);
+  expect(next.render_job_id).not.toBe(data.render_job_id);
+  const removed = await checkRender(page, request, next.render_job_id, info.outputPath("cut.mp4"));
+  expect(Math.abs(removed - 2.055)).toBeLessThan(.1);
+  const job = await (await request.get(api + "/api/v1/jobs/" + next.render_job_id)).json();
+  expect(job.result.shotcut_tools).toEqual(expect.arrayContaining(["remove_segment", "append_text_overlay"]));
+  expect(job.result.shotcut_plan).toEqual(response.request().postDataJSON().shotcut_plan);
+  const current = await (await request.get(api + "/api/v1/editing/sessions/" + data.session.editing_session_id)).json();
+  expect(current.render_job_id).toBe(next.render_job_id);
+  await expect(page.getByText("Shotcut 成片预览")).toBeVisible();
+  await page.getByRole("button", { name: "查看网页草稿" }).click();
+  await expect(page.getByRole("button", { name: "查看 Shotcut 成片" })).toBeVisible();
+});
+
 test("director saves a draft for an impossible subject without changing user sourcing constraints", async ({page, request}) => {
   test.skip(!media || process.env.VIDEOSTUDIO_DIRECTOR_TEST !== "1",
     "requires real MDN red flower footage and vision service");

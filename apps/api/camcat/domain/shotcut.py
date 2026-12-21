@@ -1,0 +1,111 @@
+"""Only these typed operations can reach the external Shotcut process."""
+
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, model_validator
+
+from camcat.domain.project import StrictModel
+
+Index = Annotated[int, Field(ge=1, le=256)]
+Seconds = Annotated[float, Field(ge=0, le=86400, allow_inf_nan=False)]
+Length = Annotated[float, Field(gt=0, le=86400, allow_inf_nan=False)]
+Margin = Annotated[int, Field(ge=0, le=7680)]
+
+
+class Range(StrictModel):
+    tool: str
+    start_s: Seconds
+    end_s: Length
+
+    @model_validator(mode="after")
+    def valid_range(self) -> Self:
+        if self.end_s <= self.start_s:
+            raise ValueError("结束时间必须晚于开始时间。")
+        return self
+
+
+class Trim(Range):
+    tool: Literal["trim_clip"]
+    shot: Index
+
+
+class Drop(Range):
+    tool: Literal["remove_segment"]
+
+
+class Split(StrictModel):
+    tool: Literal["split_clip"]
+    shot: Index
+    at_s: Length
+
+
+class Remove(StrictModel):
+    tool: Literal["remove_clip"]
+    shot: Index
+
+
+class Move(StrictModel):
+    tool: Literal["move_clip"]
+    shot: Index
+    position: Index
+
+
+class Blend(StrictModel):
+    tool: Literal["set_transition"]
+    shot: Index
+    duration_s: Length
+
+
+class Fade(StrictModel):
+    tool: Literal["fadeInBrightness", "fadeOutBrightness", "fadeInAudio", "fadeOutAudio"]
+    shot: Index
+    duration_s: Length
+
+
+class Brightness(StrictModel):
+    tool: Literal["brightness"]
+    shot: Index
+    level: float = Field(ge=0, le=2, allow_inf_nan=False)
+
+
+class Gain(StrictModel):
+    tool: Literal["volume"]
+    shot: Index
+    level: float = Field(ge=-60, le=12, allow_inf_nan=False)
+
+
+class Crop(StrictModel):
+    tool: Literal["crop"]
+    shot: Index
+    left: Margin
+    top: Margin
+    right: Margin
+    bottom: Margin
+
+
+class Title(Range):
+    tool: Literal["title"]
+    text: str = Field(min_length=1, max_length=256)
+
+
+Action = Trim | Drop | Split | Remove | Move | Blend | Fade | Brightness | Gain | Crop | Title
+
+
+class Plan(StrictModel):
+    actions: list[Action] = Field(max_length=32)
+
+    @model_validator(mode="after")
+    def validate_order(self) -> Self:
+        # The server anchors titles to the current timeline clock and transitions
+        # to adjacent producers. Later structural edits can invalidate either.
+        anchored = False
+        titled = False
+        for action in self.actions:
+            if isinstance(action, (Title, Blend)):
+                if titled and isinstance(action, Blend):
+                    raise ValueError("请先添加转场，再按成片时间添加标题。")
+                anchored = True
+                titled |= isinstance(action, Title)
+            elif anchored and isinstance(action, (Trim, Drop, Split, Remove, Move)):
+                raise ValueError("请先剪切或重排，再添加转场和标题。")
+        return self

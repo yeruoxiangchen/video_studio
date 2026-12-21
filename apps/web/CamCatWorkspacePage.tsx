@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {combineEvidence, workflowPresentation} from "./src/workflowPresentation";
+import { ShotcutPanel } from "./src/ShotcutPanel";
+import type { ShotcutPlan } from "./src/camcatApi";
 import {
   Activity,
   ArrowUp,
@@ -156,7 +158,7 @@ type WorkspaceController = {
   evidenceSelection?: EvidenceSelection;
   handleSelectEvidence: (item: EvidenceItem) => void;
   handleUpload: (files: File[]) => Promise<void>;
-  handleSearch: () => Promise<void>;
+  handleSearch: (plan?: ShotcutPlan) => Promise<void>;
   handleRender: () => Promise<void>;
   handleQueryImage: (file: File) => Promise<void>;
   handleRollback: () => Promise<void>;
@@ -383,9 +385,11 @@ function useWorkspaceController({
     setStatus("ready");
   }
 
-  async function handleSearch() {
+  async function handleSearch(shotcutPlan?: ShotcutPlan) {
     if (searchInFlight.current || ["uploading", "rendering"].includes(status)) return;
-    const trimmedQuery = query.trim();
+    const trimmedQuery = shotcutPlan
+      ? "Shotcut 直接处理 · " + (shotcutPlan.actions.map(item => item.tool).join(" → ") || "导出工程")
+      : query.trim();
     if (!trimmedQuery) {
       setError("请输入需要检索或剪辑的需求。");
       setStatus("error");
@@ -408,7 +412,7 @@ function useWorkspaceController({
         session = await api.createEditingSession(undefined, trimmedQuery, sourceUpload.job_id, project?.project_id);
         setEditingSession(session);
       }
-      if (session) {
+      if (session && !shotcutPlan) {
         const dispatched = await api.dispatchAgentAction(session.editing_session_id, session.state_version, trimmedQuery);
         setEditingSession(dispatched.session);
         if (dispatched.action === "clarify") {
@@ -429,6 +433,7 @@ function useWorkspaceController({
       const result = await runSearchAndPlan(api, {
         query: editInstruction,
         afterEdit,
+        shotcutPlan,
         sourceJobId: sourceUpload?.job_id,
         projectId: project?.project_id,
         currentSession: session,
@@ -1298,6 +1303,7 @@ function ArtifactsPanel({ workspace }: { workspace: WorkspaceController }) {
 }
 
 function EditorWorkspace({ workspace }: { workspace: WorkspaceController }) {
+  const [showDraftFor, setShowDraftFor] = useState<string>();
   const [workspaceMode, setWorkspaceMode] = useState<"edit" | "review">("edit");
   const [fitMode, setFitMode] = useState<"contain" | "cover">("contain");
   const [planTab, setPlanTab] = useState("Editing Plan");
@@ -1384,10 +1390,13 @@ function EditorWorkspace({ workspace }: { workspace: WorkspaceController }) {
   const visibleSubtitles = sessionSubtitles;
   const timelineDuration = Math.max(1, ...visiblePlan.map((clip) => clip.end));
   const aspectRatio = canvasRatio(workspace.editingSession);
-  const duration = visiblePlan.length ? timelineDuration : 0;
   const [previewDuration, setPreviewDuration] = useState(0);
   const render = workspace.renderResult?.result;
-  const rendered = render && (render.state_version == null || render.state_version === version) ? previewMedia(render.output_url) : undefined;
+  const current = render && (render.state_version == null || render.state_version === version);
+  const shotcutJob = current && render.shotcut_plan ? workspace.renderResult?.job_id : undefined;
+  const showCut = Boolean(shotcutJob && shotcutJob !== showDraftFor);
+  const duration = showCut && render?.duration_seconds ? render.duration_seconds : visiblePlan.length ? timelineDuration : 0;
+  const rendered = current && (!shotcutJob || showCut) ? previewMedia(render.output_url) : undefined;
   const evidenceUrl = previewMedia(workspace.evidence.find(item => item.active)?.sourceVideoUrl ?? workspace.uploadedVideo?.playback_url);
   const evidenceSelection = workspace.evidenceSelection;
   const activeClip = (selectedClip && selectedClip.version === version && selectedClip.evidence === evidenceSelection
@@ -1464,8 +1473,19 @@ function EditorWorkspace({ workspace }: { workspace: WorkspaceController }) {
             if (!video.paused) video.pause(); else if (duration && cursor >= duration) seek(0, true); else play(video);
           }} aspectRatio={aspectRatio} />
         {playError && <p role="alert" className="text-xs text-amber-200">{playError}</p>}
-        <EditingPlan clips={visiblePlan} subtitles={visibleSubtitles} workspace={workspace} activeTab={planTab} onTabChange={setPlanTab} onSeek={seek} />
-        <MultiTrackTimeline clips={visiblePlan} audioRows={audioRows} subtitles={visibleSubtitles} totalDuration={timelineDuration} cursor={cursor} onSeek={seek} />
+        {shotcutJob && <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 p-3 text-xs text-zinc-300">
+          <span>{showCut ? "Shotcut 成片预览" : "网页草稿"}</span>
+          <button type="button" className="text-sky-200" onClick={() => {
+            videoRef.current?.pause();
+            pending.current = undefined;
+            setCursor(0);
+            setShowDraftFor(showCut ? shotcutJob : undefined);
+          }}>{showCut ? "查看网页草稿" : "查看 Shotcut 成片"}</button>
+        </div>}
+        {!showCut && <>
+          <EditingPlan clips={visiblePlan} subtitles={visibleSubtitles} workspace={workspace} activeTab={planTab} onTabChange={setPlanTab} onSeek={seek} />
+          <MultiTrackTimeline clips={visiblePlan} audioRows={audioRows} subtitles={visibleSubtitles} totalDuration={timelineDuration} cursor={cursor} onSeek={seek} />
+        </>}
       </div>
     </section>
   );
@@ -1996,6 +2016,27 @@ function FinalOutputCard({ workspace }: { workspace: WorkspaceController }) {
             <Download className="h-4 w-4" />
           </a>
         </div>
+        {workspace.renderResult?.result?.shotcut_tools && (
+          <div className="space-y-1 rounded-[10px] border border-[#262c32] p-2">
+            {workspace.renderResult.result.shotcut_download_url ? (
+              <a className="inline-flex items-center gap-1.5 text-sky-300 hover:underline"
+                 href={workspace.renderResult.result.shotcut_download_url} download>
+                <Download className="h-3.5 w-3.5" /> 下载 Shotcut 工程
+              </a>
+            ) : <span>工程素材已过期</span>}
+            <p>解压后用 Shotcut 打开 edit.mlt。{workspace.renderResult.result.shotcut_mixdown
+              ? "原有字幕和音轨已合成到基础视频。" : "工程包包含所用原片，请谨慎分享。"}</p>
+            {workspace.renderResult.result.shotcut_expires_at && (
+              <p>工程保留至 {new Date(workspace.renderResult.result.shotcut_expires_at).toLocaleString()}</p>
+            )}
+            <details>
+              <summary className="cursor-pointer">查看实际调用的 MCP 工具</summary>
+              <p className="mt-1 break-words font-mono text-[11px]">
+                {workspace.renderResult.result.shotcut_tools.join(" → ")}
+              </p>
+            </details>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -2100,6 +2141,14 @@ function AgentInputBar({ workspace }: { workspace: WorkspaceController }) {
         <InputToolButton type="button" disabled={busy} onClick={() => imageInputRef.current?.click()}>
           <ImageIcon className="h-3.5 w-3.5" /> {workspace.queryImageName ?? "参考图"}
         </InputToolButton>
+        {workspace.editingSession && (
+          <ShotcutPanel
+            key={workspace.editingSession.editing_session_id + "-" + workspace.editingSession.state_version}
+            disabled={busy || Boolean(workspace.queryImageName)}
+            previous={workspace.renderResult?.result?.shotcut_plan}
+            submit={workspace.handleSearch}
+          />
+        )}
         <InputToolButton
           type="button"
           onClick={workspace.handleRollback}
@@ -2108,6 +2157,9 @@ function AgentInputBar({ workspace }: { workspace: WorkspaceController }) {
           <Clock3 className="h-3.5 w-3.5" /> 回退
         </InputToolButton>
       </div>
+      {/^用 Shotcut/i.test(workspace.query) && (
+        <p className="mb-2 text-[11px] text-sky-200">可修改下方参数。单独导出成片和工程，网页草稿保留原剪辑。</p>
+      )}
       <div className="relative">
         <button type="button" onClick={() => fileInputRef.current?.click()} aria-label="添加视频附件" className="absolute left-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full text-[#737b84] transition hover:bg-white/[0.06] hover:text-white">
           <Plus className="h-4.5 w-4.5" />

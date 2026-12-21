@@ -49,6 +49,7 @@ class StatePersistenceService:
         reason: str,
         plan_version: int | None = None,
         export: bool = True,
+        shotcut_plan: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any], str | None]:
         sid = UUID(session_id)
         with SessionLocal.begin() as db:
@@ -83,6 +84,7 @@ class StatePersistenceService:
                     state.document,
                     RenderRequest(base_version=state.version),
                     automatic=True,
+                    shotcut_plan=shotcut_plan,
                 )
                 if export
                 else None

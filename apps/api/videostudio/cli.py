@@ -30,6 +30,13 @@ def _parser() -> argparse.ArgumentParser:
     init.add_argument("--session", required=True, type=Path, help="新建的草稿 JSON 路径")
     init.add_argument("--media-root", required=True, type=Path, help="素材根目录")
     init.add_argument("--video", required=True, action="append", help="相对路径，可重复")
+    shotcut = commands.add_parser("shotcut", help="通过外部 Shotcut MCP 直接处理本地视频")
+    shotcut.add_argument("--media-root", required=True, type=Path, help="本地素材目录")
+    shotcut.add_argument(
+        "--video", required=True, action="append", help="按顺序加入的相对路径，可重复"
+    )
+    shotcut.add_argument("--plan", type=Path, help="操作清单 JSON，省略时按原顺序拼接")
+    shotcut.add_argument("--output-dir", required=True, type=Path, help="存放 MP4 和 ZIP 的新目录")
     commands.add_parser("status", help="检查原生 MCP 工具和 Resolve 状态")
     commands.add_parser("headless", help="在 Linux 前台启动已安装的 Resolve Studio（-nogui）")
     probe = commands.add_parser("probe", help="通过只读脚本检查应用版本与工程，无需时间线")
@@ -101,6 +108,23 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _run(args: argparse.Namespace) -> BaseModel | None:
+    if args.command == "shotcut":
+        try:
+            from videostudio.shotcut import edit_files
+
+            return edit_files(args.media_root, args.video, args.plan, args.output_dir)
+        except ImportError as exc:
+            raise ResolveError("sdk_missing", "请安装项目的 videostudio 可选依赖。") from exc
+        except FileExistsError as exc:
+            raise ResolveError("output_exists", "请指定新的输出目录。") from exc
+        except ValidationError as exc:
+            raise ResolveError("invalid_plan", "请检查镜头编号、时间和工具参数。") from exc
+        except (ValueError, RuntimeError) as exc:
+            raise ResolveError("shotcut_failed", str(exc)) from exc
+        except (OSError, subprocess.SubprocessError, ExceptionGroup) as exc:
+            raise ResolveError(
+                "shotcut_failed", "请检查路径、媒体文件和 Shotcut 运行环境。"
+            ) from exc
     if args.command == "init":
         from videostudio.draft import initialize
 

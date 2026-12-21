@@ -64,7 +64,7 @@ def publish(path: Path, payload: str) -> None:
         os.link(tmp.name, path)
 
 
-def initialize(session_file: Path, root: Path, videos: list[str]) -> EditReceipt:
+def local_session(root: Path, videos: list[str]) -> EditingSessionResponse:
     """Reference user-supplied local files in order without ingesting them into the library."""
     clips: list[VideoSegment] = []
     sources: list[MediaSourceRef] = []
@@ -118,7 +118,7 @@ def initialize(session_file: Path, root: Path, videos: list[str]) -> EditReceipt
         position += duration
     if not canvas:
         raise ResolveError("invalid_media", "请提供本地视频。")
-    session = EditingSessionResponse(
+    return EditingSessionResponse(
         editing_session_id=uuid4(),
         state_version=1,
         updated_at=datetime.now(UTC),
@@ -131,6 +131,10 @@ def initialize(session_file: Path, root: Path, videos: list[str]) -> EditReceipt
             timeline=TimelineV2(tracks=[VideoTrack(track_id="main", name="画面", segments=clips)]),
         ),
     )
+
+
+def initialize(session_file: Path, root: Path, videos: list[str]) -> EditReceipt:
+    session = local_session(root, videos)
     timeline, _ = Draft(session_file, root, None).compile(session)
     try:
         publish(session_file, session.model_dump_json(by_alias=True, indent=2))

@@ -161,6 +161,11 @@ export type JobResponse = Omit<JobDto, "status" | "result"> & {
   result?: {
     output_url?: string;
     download_url?: string;
+    shotcut_download_url?: string;
+    shotcut_tools?: string[];
+    shotcut_plan?: ShotcutPlan;
+    shotcut_mixdown?: boolean;
+    shotcut_expires_at?: string | null;
     subtitle_url?: string;
     duration_seconds?: number;
     file_size?: number;
@@ -495,6 +500,7 @@ export function createCamCatApiClient({ baseUrl, userId, fetchImpl = fetch }: Cl
       queryImageBase64?: string,
       topK = 12,
       afterEdit?: AfterEditLocalization | null,
+      shotcutPlan?: ShotcutPlan,
     ) {
       const path = `/api/v1/editing/sessions/${encodeURIComponent(editingSessionId)}/agent/stream`;
       const response = await fetchImpl(`${normalizedBaseUrl}${path}`, {
@@ -506,6 +512,7 @@ export function createCamCatApiClient({ baseUrl, userId, fetchImpl = fetch }: Cl
           query_image_base64: queryImageBase64,
           top_k: topK,
           after_edit: afterEdit ?? undefined,
+          shotcut_plan: shotcutPlan,
         }),
       });
       if (!response.ok) {
@@ -645,11 +652,15 @@ type SearchAndPlanApi = Pick<
   "createEditingSession" | "runEditingAgentStream"
 >;
 
+export type ShotcutAction = { tool: string; [field: string]: number | string };
+export type ShotcutPlan = { actions: ShotcutAction[] };
+
 export async function runSearchAndPlan(
   api: SearchAndPlanApi,
   options: {
     query: string;
     afterEdit?: AfterEditLocalization | null;
+    shotcutPlan?: ShotcutPlan;
     uploadedVideoId?: string;
     sourceJobId?: string;
     projectId?: string;
@@ -677,6 +688,7 @@ export async function runSearchAndPlan(
     options.queryImageBase64,
     options.topK ?? 8,
     options.afterEdit,
+    options.shotcutPlan,
   );
   return { agentRun: completed.agentRun, editingSession: completed.session, localizationJobId: completed.localizationJobId, renderJobId: completed.renderJobId };
 }

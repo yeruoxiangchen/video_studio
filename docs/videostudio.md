@@ -1,5 +1,57 @@
 # videostudio MCP
 
+## 直接处理视频
+
+上传原片并进入编辑计划，或打开 Agent 已生成的视频。点击剪辑助手里的「Shotcut 直接处理」，选择操作，填参数，点「添加操作」。可以按顺序添加多项，点击列表中的一项就能修改。点「按参数导出」直接执行，不经过模型重新解释。留空时可导出当前工程。
+
+也可以在剪辑需求中输入「用 Shotcut 只保留第一个镜头的 0.5 秒到 3.5 秒，提亮 10%」。自然语言模式由 Agent 规划操作。明确给出的保留区间和删除区间由程序校验。
+
+| 操作 | 时间或单位 |
+| --- | --- |
+| 保留一段、分割、移动、删除镜头 | 镜头从 1 开始，时间相对镜头开头。执行每一步后重新编号 |
+| 删除时间线区间 | 从全片开头计时，删后自动接上 |
+| 亮度、画面裁边、原声音量 | 亮度用倍数，四边用像素，音量用 dB |
+| 画面或声音淡入淡出、相邻镜头叠化 | 时长用秒。叠化和下一段重叠，成片会相应缩短 |
+| 标题 | 按剪完并加入转场后的全片时间计时 |
+
+导出后可切换成片和网页草稿。再次打开面板可「载入上次操作」修改参数。每次都从网页草稿执行整组操作。空时间线会先按上传顺序放入原片。效果保存在独立工程中，网页草稿保留原剪辑。
+
+输出卡提供 MP4 和工程 ZIP。解压整个目录后用 Shotcut 打开 `edit.mlt`，保留旁边的 `media/` 和 `edit.state.json`。简单时间线引用所用的完整源视频，分享 ZIP 时也会分享剪掉的内容。已有配音、字幕、速度或叠加效果时，先把原草稿合成为底片，再做新编辑，原有图层已合并。涉及临时上传的工程按原片的四小时有效期清理。
+
+### 外部编辑器
+
+工作台使用社区项目 [NoBanks/shotcut-mcp](https://github.com/NoBanks/shotcut-mcp) 0.2.1。渲染进程通过标准输入输出启动独立服务，创建工程、加入素材、操作时间线并请求 MLT 的 `melt` 输出。无需开启桌面软件。后端只接受有界参数，输入文件由当前会话和版本决定。外部服务失败会返回作业错误。
+
+Compose 的 API 镜像会安装服务和 `melt`。手工运行时在渲染环境安装 `pip install -e '.[videostudio]'`、FFmpeg、MLT 的 `melt` 和中文字体。可用 `VIDEOSTUDIO_MELT_BIN` 指定 Shotcut 发行包中的 `melt` 启动脚本。API 和渲染进程都需要更新，工作台使用 `CAMCAT_VIDEOSTUDIO_MCP_ENABLED=true`。临时关闭素材检索时使用 `CAMCAT_LIBRARY_RETRIEVAL_ENABLED=false`。
+
+在 `GET /api/v1/jobs/{job_id}` 的 `result` 中查看 `shotcut_plan`、`shotcut_tools`、`shotcut_mixdown` 和 `shotcut_download_url`。前者是计划，工具列表是外部服务成功执行的实际调用。视频生成仍由配置的生成模型完成。
+
+外部联调用例在 `tests/integration/test_shotcut_external.py`，使用 `VIDEOSTUDIO_MELT_BIN` 和包含 `mdn-cc0-flower.mp4` 的 `CAMCAT_RESOLVE_TEST_MEDIA` 目录。浏览器用例另设 `VIDEOSTUDIO_SHOTCUT_TEST=1`，将 `VIDEOSTUDIO_E2E_MEDIA` 指向同一个约 5.055 秒的样本。
+
+### 在本地直接剪文件
+
+已安装上述依赖时，命令行可以单独运行。输入是素材目录下的相对路径，可以多次使用 `--video` 指定顺序。把操作清单保存为 `plan.json`，例如给两段视频加叠化和标题。
+
+```json
+{
+  "actions": [
+    {"tool": "fadeInBrightness", "shot": 1, "duration_s": 0.35},
+    {"tool": "brightness", "shot": 2, "level": 1.05},
+    {"tool": "fadeOutBrightness", "shot": 2, "duration_s": 0.45},
+    {"tool": "set_transition", "shot": 1, "duration_s": 0.5},
+    {"tool": "title", "text": "清晨两景", "start_s": 0.45, "end_s": 2.2}
+  ]
+}
+```
+
+```bash
+videostudio shotcut --media-root ./media \
+  --video cup.mp4 --video koi.mp4 --plan plan.json \
+  --output-dir /data/zjr/videostudio/exports/morning
+```
+
+输出分辨率沿用首段视频。输出目录必须是新目录，内含 `output.mp4` 与 `shotcut.zip`。省略 `--plan` 时按输入顺序拼接。这个命令只需要本地文件和剪辑工具，可在关闭数据库、检索和生成服务后使用。
+
 ## 从一句需求到成片
 
 在新项目的「剪辑需求」里输入「自动创作一条 4 秒横屏短片，两个镜头各 2 秒，先是红色花苞，再是盛开的白花，配上两句短字幕和轻柔音乐」。可以指定从素材库找第一个镜头、生成第二个镜头。只用上传素材时可以加「只用我上传的视频」。想先看草稿就加「只要预览，暂不导出」。
@@ -24,7 +76,7 @@ Compose 默认设置 `CAMCAT_VIDEOSTUDIO_MCP_ENABLED=true`。更新 API 镜像�
 2. 在同一项目继续输入「在第0秒到0.3秒添加字幕『春天』，然后导出视频」。每轮成功编辑只新增一个版本。时间范围、字幕重叠或版本冲突会阻止整轮写入。导出任务通过原渲染队列回到网页。
 3. 在空项目输入「生成一段2秒横屏视频，固定机位，一朵白色小花在微风里轻轻摇动。不要字幕，导出视频」。生成需要工作台的规划、视频生成和视觉质检服务。已有的生成策略、质检和重试仍由 LangGraph 控制。
 
-工作台使用 MCP SDK 的进程内传输。每次请求只绑定当前会话，模型可从实际工具列表选择裁剪、替换画面、叠化和添加字幕。最多执行八步。模型只接收镜头编号、素材 ID 和时间等摘要。生成与导出由图中相应节点授权。工具记录出现在网页执行记录和 `GET /api/v1/graph-runs/{id}` 的 `node_trace[].mcp_calls`。
+普通草稿编辑使用自研 VideoStudio MCP 和 SDK 的进程内传输。每次请求只绑定当前会话，模型可从实际工具列表选择裁剪、替换画面、叠化和添加字幕。最多执行八步。模型只接收镜头编号、素材 ID 和时间等摘要。生成与导出由图中相应节点授权。工具记录出现在网页执行记录和 `GET /api/v1/graph-runs/{id}` 的 `node_trace[].mcp_calls`。指定 Shotcut 时，由渲染作业调用上述外部服务。
 
 浏览器用例在 `apps/web/e2e/videostudio.spec.ts`。用 `VIDEOSTUDIO_E2E_MEDIA` 指向授权视频。要运行实际生成用例，另设 `VIDEOSTUDIO_E2E_GENERATE=1`。在 `apps/web` 下运行 `npm run e2e -- videostudio.spec.ts`。测试连接的网页和 API 地址分别由 `CAMCAT_E2E_BASE_URL` 和 `CAMCAT_E2E_API_BASE` 指定。
 

@@ -223,6 +223,7 @@ class CamCatState(TypedDict, total=False):
     domain_commands: list[dict[str, Any]]
     simulated_document: dict[str, Any]
     cut_review: dict[str, Any]
+    shotcut_plan: dict[str, Any] | None
     film_plan: dict[str, Any]
     final_answer: str
     route_sequence: list[str]
@@ -324,7 +325,10 @@ class CamCatGraph:
         graph.add_edge("review_cut", "persistence")
         if videostudio_mcp_enabled:
             from videostudio.live import eligible
+            from videostudio.shotcut import requested as shotcut_requested
 
+            graph.add_node("shotcut_edit", self._traced("shotcut_edit", self.shotcut_edit))
+            graph.add_edge("shotcut_edit", "persistence")
             graph.add_node("plan_film", self._traced("plan_film", self.plan_film))
             graph.add_node("assemble_film", self._traced("assemble_film", self.assemble_film))
             graph.add_edge("plan_film", "assemble_film")
@@ -338,6 +342,10 @@ class CamCatGraph:
                 ):
                     return "general"
                 instruction = state.get("query_text", "")
+                if state.get("shotcut_plan") is not None or (
+                    shotcut_requested(instruction) and not state.get("query_image_base64")
+                ):
+                    return "shotcut"
                 if direct_request(instruction):
                     return "film"
                 if state.get("query_image_base64"):
@@ -352,6 +360,7 @@ class CamCatGraph:
                 start_edit,
                 {
                     "tools": "videostudio",
+                    "shotcut": "shotcut_edit",
                     "general": "understand_requirement",
                     "cut": "review_cut",
                     "film": "plan_film",
@@ -432,6 +441,30 @@ class CamCatGraph:
             "route_sequence": [],
             "node_trace": [],
             "explicit_filters": state.get("explicit_filters", {}),
+        }
+
+    def shotcut_edit(self, state: CamCatState) -> dict[str, Any]:
+        from videostudio.shotcut import Plan, plan_edit
+
+        project = EditingProjectV2.model_validate(state["current_document"])
+        seed = source_video_commands(project)
+        draft = reduce_commands(project, seed).project if seed else project
+        if not primary_segments(draft):
+            raise AgentInputError("请先上传要处理的视频。", code="shotcut_empty")
+        plan = (
+            Plan.model_validate(state["shotcut_plan"])
+            if state.get("shotcut_plan") is not None
+            else plan_edit(self.llm, draft, state["query_text"])
+        )
+        return {
+            "intent": RequirementIntent(search_query="", operation_scope="structural").model_dump(
+                mode="json"
+            ),
+            "route_sequence": ["shotcut_edit"],
+            "shotcut_plan": plan.model_dump(mode="json"),
+            "domain_commands": [command.model_dump(mode="json") for command in seed],
+            "simulated_document": draft.model_dump(mode="json", by_alias=True),
+            "final_answer": "Shotcut 将单独导出成片和可编辑工程。后续指令仍从网页草稿开始。",
         }
 
     def studio_edit(self, state: CamCatState) -> dict[str, Any]:
@@ -3016,10 +3049,13 @@ class CamCatGraph:
         unchanged = state.get("planning_recovery") == "timeline_edit" and not state.get(
             "domain_commands"
         )
-        export = self.will_export(state)
+        shotcut_plan = state.get("shotcut_plan")
+        export = shotcut_plan is not None or self.will_export(state)
         if state.get("generated_video_source") or unchanged or export or state.get("cut_review"):
             deliver = self.persistence.deliver
-            if export and self.videostudio_mcp_enabled:
+            if shotcut_plan is not None:
+                deliver = partial(deliver, shotcut_plan=shotcut_plan)
+            elif export and self.videostudio_mcp_enabled:
                 from videostudio.delivery import render_video
 
                 deliver = partial(render_video, deliver)
