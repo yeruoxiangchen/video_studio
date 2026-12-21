@@ -109,3 +109,14 @@ class Plan(StrictModel):
             elif anchored and isinstance(action, (Trim, Drop, Split, Remove, Move)):
                 raise ValueError("请先剪切或重排，再添加转场和标题。")
         return self
+
+
+class CodeRevision(StrictModel):
+    """A receipt for a reviewed cut. Saved source is never executed on reload."""
+
+    source: str = Field(min_length=1, max_length=8192)
+    backend: Literal["shotcut", "remotion"]
+    effects: Plan
+    timeline_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    feedback: list[str] = Field(max_length=5)
+    attempts: int = Field(ge=1, le=5)

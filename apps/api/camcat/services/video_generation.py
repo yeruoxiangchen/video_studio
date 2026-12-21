@@ -102,6 +102,14 @@ def frames_for_window(duration_us: int, *, model: GenerationBackend = "wan22") -
     return max(17, spec.frame_stride * blocks + 1)
 
 
+def submission_attempts(key: str) -> list[dict[str, Any]]:
+    """A busy worker may have queued the job before the first response arrives."""
+    return [
+        {"headers": {"Idempotency-Key": key}, "timeout": httpx.Timeout(20, connect=10, read=wait)}
+        for wait in (20, 40, 80)
+    ]
+
+
 class VideoGenerationService:
     def __init__(self, settings: Settings, *, object_store: ObjectStore) -> None:
         self.base_url = settings.video_generation_url
@@ -401,11 +409,15 @@ class VideoGenerationService:
 
     @staticmethod
     def _submit(client: httpx.Client, body: dict[str, Any], key: str) -> GenerationJob:
-        headers = {"Idempotency-Key": key}
-        try:
-            response = client.post("/api/jobs", json=body, headers=headers)
-        except httpx.TransportError:
-            response = client.post("/api/jobs", json=body, headers=headers)
+        attempts = submission_attempts(key)
+        for index, options in enumerate(attempts):
+            try:
+                response = client.post("/api/jobs", json=body, **options)
+                break
+            except httpx.TransportError:
+                if index == len(attempts) - 1:
+                    raise
+                time.sleep(0.5 * 2**index)
         return GenerationJob.model_validate_json(response.raise_for_status().content)
 
     def _wait(self, client: httpx.Client, job: GenerationJob) -> GenerationJob:

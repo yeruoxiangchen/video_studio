@@ -20,6 +20,7 @@ from camcat.domain.commands import (
     RemoveTransition,
     RenameTrack,
     ReplaceSegmentMedia,
+    SetCodeRevision,
     SetLocalizationMetadata,
     SetRenderPolicy,
     SetSegmentTransform,
@@ -90,6 +91,9 @@ def _apply(document: dict[str, Any], command: DomainEditCommand) -> None:
         return
     if isinstance(command, SetRenderPolicy):
         document["metadata"]["render_policy"] = command.policy.model_dump(mode="json")
+        return
+    if isinstance(command, SetCodeRevision):
+        document["metadata"]["code_revision"] = command.revision.model_dump(mode="json")
         return
     if isinstance(command, RegisterSource):
         sources = cast(list[dict[str, Any]], document["sources"])

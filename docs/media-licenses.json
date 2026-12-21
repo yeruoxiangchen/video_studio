@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "note": "Licensed library imports retain source_url and license_name. User originals are transient and are not library records. Downloaded media is intentionally not committed.",
+  "note": "Licensed library imports retain source_url and license_name. User originals are transient and are not library records. Downloaded media is intentionally not committed. VideoStudio code editing tests use the CC0 flower video from MDN Interactive Examples (revision 13024db581b08fae11a0ca229497198b9b0534e7) and local generated clips. No benchmark media is bundled.",
   "sources": [
     {
       "provider": "Pixabay",

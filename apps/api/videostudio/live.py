@@ -178,8 +178,19 @@ def execute_edits(
     pending = PendingEdit(session)
     server = FastMCP("videostudio", log_level="WARNING")
     register_edit_tools(server, pending)
+    if any(a.get("tool") == "remove_segment" for a in (actions or [])):
+        from videostudio.code_edit import remove_interval
+
+        @server.tool(annotations=WRITE)
+        def remove_segment(base_version: int, start_s: float, end_s: float) -> EditReceipt:
+            """Remove one absolute interval and close the gap on a standalone video track."""
+            current = pending.current(base_version)
+            return pending.commit(
+                current, "remove_segment", remove_interval(current, start_s, end_s)
+            )
+
     revision = _caption_revision(instruction)
-    if revision:
+    if revision or any(a.get("tool") == "rewrite_caption" for a in (actions or [])):
 
         @server.tool(annotations=WRITE)
         def rewrite_caption(base_version: int, index: int, text: str) -> EditReceipt:

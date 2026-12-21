@@ -99,7 +99,7 @@ def test_expired_audit_patch_does_not_retain_transient_storage_keys() -> None:
 def test_failed_job_runtime_is_not_removed_before_ttl_cleanup(tmp_path: Path) -> None:
     worker = object.__new__(Worker)
     worker.settings = SimpleNamespace(runtime_dir=str(tmp_path))
-    job = SimpleNamespace(id="job-1", kind=JobKind.RENDER, status=JobStatus.RUNNING)
+    job = SimpleNamespace(id="job-1", kind=JobKind.RENDER, status=JobStatus.RUNNING, payload={})
     worker.render = Mock(side_effect=ValueError("render failed"))
     job_dir = tmp_path / "jobs" / "job-1"
     job_dir.mkdir(parents=True)

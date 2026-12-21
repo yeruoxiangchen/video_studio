@@ -15,6 +15,7 @@ from camcat.domain.project import (
     Track,
 )
 from camcat.domain.render_policy import RenderingPolicy
+from camcat.domain.shotcut import CodeRevision
 
 
 class EditCommand(BaseModel):
@@ -211,7 +212,12 @@ class SetRenderPolicy(EditCommand):
     policy: RenderingPolicy
 
 
-DomainEditCommand = Annotated[
+class SetCodeRevision(EditCommand):
+    type: Literal["set_code_revision"] = "set_code_revision"
+    revision: CodeRevision
+
+
+PublicEditCommand = (
     InitializeEditingProject
     | RegisterSource
     | UpdateCanvas
@@ -235,13 +241,17 @@ DomainEditCommand = Annotated[
     | UpdateGoal
     | SetVideoAudioVolume
     | SetLocalizationMetadata
-    | SetRenderPolicy,
-    Field(discriminator="type"),
-]
+    | SetRenderPolicy
+)
+
+# The graph may write a review receipt. Public command batches cannot issue one.
+DomainEditCommand = Annotated[PublicEditCommand | SetCodeRevision, Field(discriminator="type")]
 
 
 class EditCommandBatch(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     base_version: int = Field(ge=1)
     reason: str = Field(min_length=1, max_length=1000)
-    commands: list[DomainEditCommand] = Field(min_length=1, max_length=100)
+    commands: list[Annotated[PublicEditCommand, Field(discriminator="type")]] = Field(
+        min_length=1, max_length=100
+    )

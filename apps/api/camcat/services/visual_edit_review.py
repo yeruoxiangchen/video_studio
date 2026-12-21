@@ -230,6 +230,25 @@ _BLIND_QUESTIONS: dict[ObservationFocus, str] = {
 }
 
 
+def tracking_fault(
+    windows: list[dict[str, Any]], slide: Literal["slide_left", "slide_right"]
+) -> str | None:
+    """Only contradict a film review when the tracked background gives a decisive result."""
+    direction = horizontal_camera_direction(windows)
+    if direction and slide != f"slide_{direction}":
+        return "连续画面的背景横移方向与指定的相机平移方向相反。"
+    if len(windows) >= 2 and all(
+        w.get("coverage", 0) >= 0.9
+        and all(
+            key in w and abs(w[key]) < 0.15
+            for key in ("image_dx_pct_s", "upper_dx_pct_s", "lower_dx_pct_s")
+        )
+        for w in windows
+    ):
+        return "各秒的上下两层背景几乎没有横向位移，需要重新生成有横向平移的镜头。"
+    return None
+
+
 class VisualEditReviewer:
     strategy: Literal["full", "adaptive"] = "full"
 
@@ -841,12 +860,21 @@ class VisualEditReviewer:
             "Shot times are seconds. "
             + json.dumps({"brief": brief, "story": story, "shots": shots}, ensure_ascii=False)
         )
+        motion_issue = None
+        if len(shots) == 1 and (slide := explicit_camera_slide(brief)):
+            windows = shot_motion_windows(video)
+            motion_issue = tracking_fault(windows, slide)
+            prompt += "\n" + describe_motion(windows, slide)
         for _ in range(2):
             report = Screening.model_validate(
                 self._analyze(video, prompt, Screening.model_json_schema(), "2000")
             )
             try:
                 report.check_coverage(len(shots))
+                if motion_issue:
+                    report.shots[0] = report.shots[0].model_copy(
+                        update={"verdict": "mismatch", "evidence": motion_issue}
+                    )
                 return report
             except ValueError:
                 prompt += f" Include each shot from 1 through {len(shots)} exactly once."
@@ -869,6 +897,10 @@ class VisualEditReviewer:
             return VisualVerdict.model_validate(
                 self._analyze(excerpt, prompt, VisualVerdict.model_json_schema(), "420")
             )
+
+    def inspect_cut(self, video: Path, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+        """Inspect pixels of the actual rendered edit via the configured video provider."""
+        return self._analyze(video, prompt, schema, "600")
 
     def _analyze(
         self, excerpt: Path, prompt: str, schema: dict[str, Any], max_tokens: str

@@ -34,10 +34,12 @@ test("editor reads output geometry from the authoritative canvas", () => {
   assert.match(source, /multiple onChange=\{onFileChange\}/);
 });
 
-test("pixel cat uses the design outline instead of scattered mosaic pixels", () => {
-  assert.match(source, /viewBox="0 0 20 18"/);
-  assert.match(source, /data-logo-part="outline"/);
-  assert.equal(source.includes("].map(([x, y]) =>"), false);
+test("VideoStudio identifies its clapperboard logo and exposes the code review", () => {
+  assert.match(source, /VideoStudioLogo/);
+  assert.match(source, /viewBox="0 0 24 24" aria-label="VideoStudio 剪辑工作台标志"/);
+  assert.match(source, /pressed=\{workspace.codeMode\}/);
+  assert.match(source, /aria-label="剪辑程序源码"/);
+  assert.match(source, /下载 Remotion 与 Shotcut 工程/);
 });
 
 test("the first search runs retrieval and plan generation as one workflow", () => {

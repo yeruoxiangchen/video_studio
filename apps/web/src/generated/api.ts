@@ -77,6 +77,12 @@ export type AudioTrack = {
   "segments"?: Array<AudioSegment>;
 };
 
+export type Blend = {
+  "tool": "set_transition";
+  "shot": number;
+  "duration_s": number;
+};
+
 export type Body_upload_source_media_api_v1_source_media_post = {
   "files": Array<string>;
   "analysis_mode"?: string;
@@ -87,6 +93,12 @@ export type Body_upload_video_api_v1_videos_post = {
   "license_name": string;
   "source_url": string;
   "analysis_mode"?: string;
+};
+
+export type Brightness = {
+  "tool": "brightness";
+  "shot": number;
+  "level": number;
 };
 
 export type Canvas = {
@@ -120,12 +132,27 @@ export type CreateProjectRequest = {
   "name": string;
 };
 
+export type Crop = {
+  "tool": "crop";
+  "shot": number;
+  "left": number;
+  "top": number;
+  "right": number;
+  "bottom": number;
+};
+
 export type DeliveryStatus = {
   "state": "needs_translation" | "needs_dubbing" | "needs_review" | "ready_to_render" | "rendering" | "ready" | "failed";
   "blockers"?: Array<string>;
   "reviewed_version"?: number | null;
   "render_job"?: JobResponse | null;
   "package_download_url"?: string | null;
+};
+
+export type Drop = {
+  "tool": "remove_segment";
+  "start_s": number;
+  "end_s": number;
 };
 
 export type DubRequest = {
@@ -184,6 +211,18 @@ export type EvidenceRef = {
   "evidence_id"?: string | null;
   "kind"?: string;
   "metadata"?: Record<string, unknown>;
+};
+
+export type Fade = {
+  "tool": "fadeInBrightness" | "fadeOutBrightness" | "fadeInAudio" | "fadeOutAudio";
+  "shot": number;
+  "duration_s": number;
+};
+
+export type Gain = {
+  "tool": "volume";
+  "shot": number;
+  "level": number;
 };
 
 export type GraphRunResponse = {
@@ -291,6 +330,12 @@ export type MediaSourceRef = {
   "metadata"?: Record<string, unknown>;
 };
 
+export type Move = {
+  "tool": "move_clip";
+  "shot": number;
+  "position": number;
+};
+
 export type MoveSegment = {
   "command_id"?: string;
   "type": "move_segment";
@@ -303,6 +348,10 @@ export type MoveSegment = {
 export type PageResponse = {
   "items": Array<Record<string, unknown>>;
   "next_cursor"?: string | null;
+};
+
+export type Plan = {
+  "actions": Array<Trim | Drop | Split | Remove | Move | Blend | Fade | Brightness | Gain | Crop | Title>;
 };
 
 export type ProjectResponse = {
@@ -336,6 +385,11 @@ export type RegisterSource = {
   "command_id"?: string;
   "type": "register_source";
   "source": MediaSourceRef;
+};
+
+export type Remove = {
+  "tool": "remove_clip";
+  "shot": number;
 };
 
 export type RemoveAudioSegment = {
@@ -491,6 +545,12 @@ export type SpeechReview = {
   "items"?: Array<SpeechEvidence>;
 };
 
+export type Split = {
+  "tool": "split_clip";
+  "shot": number;
+  "at_s": number;
+};
+
 export type SplitSegment = {
   "command_id"?: string;
   "type": "split_segment";
@@ -505,6 +565,8 @@ export type StreamEditRequest = {
   "query_image_base64"?: string | null;
   "top_k"?: number;
   "after_edit"?: AfterEditLocalization | null;
+  "shotcut_plan"?: Plan | null;
+  "code_mode"?: boolean;
 };
 
 export type SubtitleTrackInfo = {
@@ -546,6 +608,13 @@ export type TimelineV2 = {
   "transitions"?: Array<TransitionEdge>;
 };
 
+export type Title = {
+  "tool": "title";
+  "start_s": number;
+  "end_s": number;
+  "text": string;
+};
+
 export type Transform = {
   "x"?: number;
   "y"?: number;
@@ -568,6 +637,13 @@ export type TranslateRequest = {
   "target_language"?: string;
   "source_track_id"?: string | null;
   "glossary"?: Record<string, unknown>;
+};
+
+export type Trim = {
+  "tool": "trim_clip";
+  "start_s": number;
+  "end_s": number;
+  "shot": number;
 };
 
 export type TrimSegment = {

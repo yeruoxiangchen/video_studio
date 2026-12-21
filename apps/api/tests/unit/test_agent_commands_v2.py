@@ -5,7 +5,7 @@ from camcat.domain.project import Canvas, EditingProjectV2, MediaSourceRef
 
 
 class CommandLlm:
-    def json_completion(self, *, system: str, user: str):
+    def json_completion(self, *, system: str, user: str, response_schema=None):
         assert "RFC6902" in user
         return {
             "commands": [

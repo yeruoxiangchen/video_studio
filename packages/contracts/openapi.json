@@ -8640,6 +8640,35 @@
         ],
         "title": "AudioTrack"
       },
+      "Blend": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "const": "set_transition",
+            "title": "Tool"
+          },
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "duration_s": {
+            "type": "number",
+            "maximum": 86400.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Duration S"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "shot",
+          "duration_s"
+        ],
+        "title": "Blend"
+      },
       "Body_upload_source_media_api_v1_source_media_post": {
         "properties": {
           "files": {
@@ -8694,6 +8723,35 @@
           "source_url"
         ],
         "title": "Body_upload_video_api_v1_videos_post"
+      },
+      "Brightness": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "const": "brightness",
+            "title": "Tool"
+          },
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "level": {
+            "type": "number",
+            "maximum": 2.0,
+            "minimum": 0.0,
+            "title": "Level"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "shot",
+          "level"
+        ],
+        "title": "Brightness"
       },
       "Canvas": {
         "properties": {
@@ -8852,6 +8910,56 @@
         ],
         "title": "CreateProjectRequest"
       },
+      "Crop": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "const": "crop",
+            "title": "Tool"
+          },
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "left": {
+            "type": "integer",
+            "maximum": 7680.0,
+            "minimum": 0.0,
+            "title": "Left"
+          },
+          "top": {
+            "type": "integer",
+            "maximum": 7680.0,
+            "minimum": 0.0,
+            "title": "Top"
+          },
+          "right": {
+            "type": "integer",
+            "maximum": 7680.0,
+            "minimum": 0.0,
+            "title": "Right"
+          },
+          "bottom": {
+            "type": "integer",
+            "maximum": 7680.0,
+            "minimum": 0.0,
+            "title": "Bottom"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "shot",
+          "left",
+          "top",
+          "right",
+          "bottom"
+        ],
+        "title": "Crop"
+      },
       "DeliveryStatus": {
         "properties": {
           "state": {
@@ -8912,6 +9020,35 @@
           "state"
         ],
         "title": "DeliveryStatus"
+      },
+      "Drop": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "const": "remove_segment",
+            "title": "Tool"
+          },
+          "start_s": {
+            "type": "number",
+            "maximum": 86400.0,
+            "minimum": 0.0,
+            "title": "Start S"
+          },
+          "end_s": {
+            "type": "number",
+            "maximum": 86400.0,
+            "exclusiveMinimum": 0.0,
+            "title": "End S"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "start_s",
+          "end_s"
+        ],
+        "title": "Drop"
       },
       "DubRequest": {
         "properties": {
@@ -9282,6 +9419,69 @@
         "additionalProperties": false,
         "type": "object",
         "title": "EvidenceRef"
+      },
+      "Fade": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "enum": [
+              "fadeInBrightness",
+              "fadeOutBrightness",
+              "fadeInAudio",
+              "fadeOutAudio"
+            ],
+            "title": "Tool"
+          },
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "duration_s": {
+            "type": "number",
+            "maximum": 86400.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Duration S"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "shot",
+          "duration_s"
+        ],
+        "title": "Fade"
+      },
+      "Gain": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "const": "volume",
+            "title": "Tool"
+          },
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "level": {
+            "type": "number",
+            "maximum": 12.0,
+            "minimum": -60.0,
+            "title": "Level"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "shot",
+          "level"
+        ],
+        "title": "Gain"
       },
       "GraphRunResponse": {
         "properties": {
@@ -9993,6 +10193,35 @@
         ],
         "title": "MediaSourceRef"
       },
+      "Move": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "const": "move_clip",
+            "title": "Tool"
+          },
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "position": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Position"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "shot",
+          "position"
+        ],
+        "title": "Move"
+      },
       "MoveSegment": {
         "properties": {
           "command_id": {
@@ -10072,6 +10301,58 @@
           "items"
         ],
         "title": "PageResponse"
+      },
+      "Plan": {
+        "properties": {
+          "actions": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Trim"
+                },
+                {
+                  "$ref": "#/components/schemas/Drop"
+                },
+                {
+                  "$ref": "#/components/schemas/Split"
+                },
+                {
+                  "$ref": "#/components/schemas/Remove"
+                },
+                {
+                  "$ref": "#/components/schemas/Move"
+                },
+                {
+                  "$ref": "#/components/schemas/Blend"
+                },
+                {
+                  "$ref": "#/components/schemas/Fade"
+                },
+                {
+                  "$ref": "#/components/schemas/Brightness"
+                },
+                {
+                  "$ref": "#/components/schemas/Gain"
+                },
+                {
+                  "$ref": "#/components/schemas/Crop"
+                },
+                {
+                  "$ref": "#/components/schemas/Title"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Actions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "actions"
+        ],
+        "title": "Plan"
       },
       "ProjectResponse": {
         "properties": {
@@ -10249,6 +10530,28 @@
           "source"
         ],
         "title": "RegisterSource"
+      },
+      "Remove": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "const": "remove_clip",
+            "title": "Tool"
+          },
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "shot"
+        ],
+        "title": "Remove"
       },
       "RemoveAudioSegment": {
         "properties": {
@@ -10984,6 +11287,35 @@
         "type": "object",
         "title": "SpeechReview"
       },
+      "Split": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "const": "split_clip",
+            "title": "Tool"
+          },
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "at_s": {
+            "type": "number",
+            "maximum": 86400.0,
+            "exclusiveMinimum": 0.0,
+            "title": "At S"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "shot",
+          "at_s"
+        ],
+        "title": "Split"
+      },
       "SplitSegment": {
         "properties": {
           "command_id": {
@@ -11061,6 +11393,21 @@
                 "type": "null"
               }
             ]
+          },
+          "shotcut_plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Plan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "code_mode": {
+            "type": "boolean",
+            "title": "Code Mode",
+            "default": false
           }
         },
         "type": "object",
@@ -11278,6 +11625,42 @@
         "type": "object",
         "title": "TimelineV2"
       },
+      "Title": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "const": "title",
+            "title": "Tool"
+          },
+          "start_s": {
+            "type": "number",
+            "maximum": 86400.0,
+            "minimum": 0.0,
+            "title": "Start S"
+          },
+          "end_s": {
+            "type": "number",
+            "maximum": 86400.0,
+            "exclusiveMinimum": 0.0,
+            "title": "End S"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "start_s",
+          "end_s",
+          "text"
+        ],
+        "title": "Title"
+      },
       "Transform": {
         "properties": {
           "x": {
@@ -11397,6 +11780,42 @@
           "base_version"
         ],
         "title": "TranslateRequest"
+      },
+      "Trim": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "const": "trim_clip",
+            "title": "Tool"
+          },
+          "start_s": {
+            "type": "number",
+            "maximum": 86400.0,
+            "minimum": 0.0,
+            "title": "Start S"
+          },
+          "end_s": {
+            "type": "number",
+            "maximum": 86400.0,
+            "exclusiveMinimum": 0.0,
+            "title": "End S"
+          },
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "start_s",
+          "end_s",
+          "shot"
+        ],
+        "title": "Trim"
       },
       "TrimSegment": {
         "properties": {

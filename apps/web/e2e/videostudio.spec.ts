@@ -74,6 +74,34 @@ async function enterUploadedProject(page: Page, request: APIRequestContext) {
   await page.getByRole("button", { name: "进入编辑计划", exact: true }).click();
 }
 
+test("Code Agent reviews a program and publishes a Remotion project", async ({page, request}, info) => {
+  test.skip(!media || process.env.VIDEOSTUDIO_CODE_TEST !== "1");
+  await enterUploadedProject(page, request);
+  const mode = page.getByRole("button", { name: "编程剪辑", exact: true });
+  await expect(mode).toBeVisible({timeout: 10_000});
+  await mode.click();
+  await expect(mode).toHaveAttribute("aria-pressed", "true");
+  const data = await edit(page, request, "用 Remotion 导出工程。遍历所有镜头，对每个镜头提亮 10%，保留原片完整时长。");
+  const revision = data.session.state.metadata.code_revision;
+  expect(revision.backend).toBe("remotion");
+  expect(revision.source).toContain("brightness");
+  expect(revision.feedback.at(-1).length).toBeGreaterThan(1);
+  expect(revision.effects.actions).toContainEqual({tool: "brightness", shot: 1, level: 1.1});
+  const detail = page.getByText("剪辑程序与审片记录");
+  await detail.click();
+  await expect(page.getByLabel("剪辑程序源码")).toContainText(revision.source);
+  const duration = await checkRender(page, request, data.render_job_id, info.outputPath("program.mp4"));
+  expect(duration).toBeGreaterThan(4);
+  const downloaded = page.waitForEvent("download");
+  await page.getByRole("link", {name: "下载 Remotion 与 Shotcut 工程"}).click();
+  const path = info.outputPath("project.zip");
+  await (await downloaded).saveAs(path);
+  const files = execFileSync("unzip", ["-Z1", path], {encoding:"utf8"});
+  expect(files).toContain("remotion/src/VideoStudioComposition.tsx");
+  expect(files).toContain("program.txt");
+  expect(files).toContain("edit.mlt");
+});
+
 test("Shotcut edits the upload through the external MCP and returns an editable project", async ({page, request}, info) => {
   test.skip(!media || process.env.VIDEOSTUDIO_SHOTCUT_TEST !== "1");
   await enterUploadedProject(page, request);

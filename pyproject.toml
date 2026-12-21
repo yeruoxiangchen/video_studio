@@ -32,7 +32,7 @@ videostudio = "videostudio.__main__:main"
 camcat-resolve = "camcat.resolve.__main__:main"
 
 [project.optional-dependencies]
-videostudio = ["mcp>=1.30,<2", "opentimelineio>=0.18.1,<0.19", "shotcut-mcp==0.2.1"]
+videostudio = ["mcp>=1.30,<2", "opentimelineio>=0.18.1,<0.19", "shotcut-mcp==0.2.1", "pydantic-monty==1.7.0"]
 resolve = ["mcp>=1.30,<2", "opentimelineio>=0.18.1,<0.19"]
 tts = ["piper-tts==1.3.0"]
 dev = [

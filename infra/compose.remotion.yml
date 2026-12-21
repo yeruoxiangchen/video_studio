@@ -1,0 +1,12 @@
+# Apply this overlay to the standard Compose file after preparing the trusted CLI.
+services:
+  render-worker:
+    build:
+      args:
+        VIDEOSTUDIO_CHROME_LIBS: "true"
+    volumes:
+      - ${VIDEOSTUDIO_REMOTION_DIR:?Set VIDEOSTUDIO_REMOTION_DIR to the prepared runtime}:/studio-tools:ro
+    environment:
+      VIDEOSTUDIO_REMOTION_TEMPLATE: /studio-tools/remotion
+      VIDEOSTUDIO_REMOTION_BROWSER: /studio-tools/browser/chrome-headless-shell
+      VIDEOSTUDIO_REMOTION_NODE: /studio-tools/node

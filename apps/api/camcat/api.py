@@ -756,6 +756,11 @@ def _editing_session_response(
     """Add short-lived playback URLs without persisting them in version history."""
     state = deepcopy(document)
     metadata = state.setdefault("metadata", {})
+    if metadata.get("code_revision"):
+        from videostudio.code_edit import previous
+
+        if previous(EditingProjectV2.model_validate(state)) is None:
+            metadata.pop("code_revision")
     if previews is None:
         previews = _library_previews(db, [document])
     for ref in _edited_library_sources(state):
@@ -1167,7 +1172,7 @@ def apply_edit_commands(
             session_id=session_id,
             owner_id=owner_id,
             base_version=request.base_version,
-            commands=request.commands,
+            commands=list(request.commands),
             actor=owner_id,
             reason=request.reason,
         )
@@ -1216,12 +1221,13 @@ def dispatch_editing_agent(
     if request.base_version != version.version:
         raise PatchConflict(expected_version=request.base_version, current_version=version.version)
     if services.settings.videostudio_mcp_enabled:
+        from videostudio.program import code_request
         from videostudio.shotcut import requested
 
-        if requested(request.instruction):
+        if code_request(request.instruction) or requested(request.instruction):
             return AgentDispatchResponse(
                 action="edit",
-                message="按当前草稿准备 Shotcut 工程。",
+                message="按当前草稿准备剪辑工程。",
                 session=_editing_session_response(
                     db, session, version=version.version, document=version.document
                 ),
@@ -1421,6 +1427,12 @@ def run_editing_agent(
 def stream_editing_agent(
     session_id: UUID, request: StreamEditRequest, db: Db, owner_id: Owner
 ) -> StreamingResponse:
+    from videostudio.program import code_request
+
+    code_brief = code_request(request.instruction) if not request.shotcut_plan else None
+    code_mode = request.code_mode or bool(code_brief)
+    if code_mode and (not services.settings.videostudio_mcp_enabled or request.after_edit):
+        raise HTTPException(status_code=422, detail="请启用 MCP 并单独提交代码剪辑需求。")
     if request.shotcut_plan is not None:
         if not services.settings.videostudio_mcp_enabled:
             raise HTTPException(status_code=409, detail="当前服务尚未开启 Shotcut。")
@@ -1495,7 +1507,8 @@ def stream_editing_agent(
             for state in services.graph.stream(
                 CamCatState(
                     mode="edit",
-                    query_text=request.instruction,
+                    query_text=code_brief or request.instruction,
+                    code_mode=code_mode,
                     query_image_base64=request.query_image_base64 or "",
                     explicit_filters=editing_retrieval_filters(
                         base_asset_id=str(session.asset_id) if session.asset_id else None
@@ -1672,6 +1685,8 @@ def _sse(event: str, payload: dict[str, Any], event_id: int | None = None) -> st
 
 
 def _node_message(node: str, state: dict[str, Any]) -> str:
+    if node == "code_edit":
+        return str(state["code_review"]["summary"])
     if node == "shotcut_edit":
         count = len(state["shotcut_plan"]["actions"])
         return f"已规划 {count} 项操作，正在为 Shotcut 准备工程和成片。"

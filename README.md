@@ -1,8 +1,10 @@
-# CamCat
+# VideoStudio
+
+[VideoStudio 编程剪辑](docs/code-agent.md)支持根据素材编写 Python、预览审片、继续修改，并导出 Shotcut 和 Remotion 工程。
 
 > 把一句剪辑想法，慢慢变成一条可以播放的视频。🎬
 
-CamCat 是我的个人视频实验室。上传几段原片，写一句想要的效果，它会分析镜头、寻找合适素材、列出剪辑计划、生成字幕，再交给 FFmpeg 渲染成片。
+VideoStudio 是我的个人视频实验室。上传几段原片，写一句想要的效果，它会分析镜头、寻找合适素材、列出剪辑计划、生成字幕，再交给 FFmpeg 渲染成片。
 
 如果你也对多模态检索、Agent 工作流或自动剪辑感兴趣，欢迎把它跑起来看看，欢迎带着新点子一起来玩～
 
@@ -10,9 +12,9 @@ CamCat 是我的个人视频实验室。上传几段原片，写一句想要的�
 
 三栏工作区把素材证据、视频预览、编辑时间线和 Agent 对话放在同一个画面里：
 
-![CamCat 视频编辑工作区示例](docs/images/camcat-workspace-example.png)
+![VideoStudio 视频编辑工作区示例](docs/images/camcat-workspace-example.png)
 
-## CamCat 会做这些事
+## VideoStudio 会做这些事
 
 - 建项目、上传原片，并在「媒体处理」页查看真实的处理任务和进度；
 - 用文字或参考图描述剪辑目标，检索有来源和许可证记录的素材库内容；
@@ -64,10 +66,10 @@ cp .env.example .env
 
 ```dotenv
 CAMCAT_BAILIAN_API_HOST=https://<你的工作空间>.cn-beijing.maas.aliyuncs.com
-CAMCAT_BAILIAN_API_KEY=<一枚新创建且仅供 CamCat 使用的 API Key>
+CAMCAT_BAILIAN_API_KEY=<一枚新创建且仅供 VideoStudio 使用的 API Key>
 ```
 
-`CAMCAT_BAILIAN_API_HOST` 的格式是工作空间根地址，例如 `https://<workspace>.cn-beijing.maas.aliyuncs.com`。模型对应的接口路径由 CamCat 适配器自动补齐。
+`CAMCAT_BAILIAN_API_HOST` 的格式是工作空间根地址，例如 `https://<workspace>.cn-beijing.maas.aliyuncs.com`。模型对应的接口路径由 VideoStudio 适配器自动补齐。
 
 本地单用户运行时，`CAMCAT_PROVIDER_GATEWAY_API_KEY` 可以留空，Compose 会准备一枚内部开发密钥。多人环境可以换成自己生成的网关密钥，配置方法见 [两种运行方式](#两种运行方式)。
 
@@ -81,7 +83,7 @@ docker compose up --build
 
 启动完成后可以打开：
 
-- CamCat：<http://localhost:5173>
+- VideoStudio：<http://localhost:5173>
 - API 文档：<http://localhost:5173/docs>
 - API 就绪检查：<http://localhost:5173/health/ready>
 - MinIO Console：<http://localhost:9001>

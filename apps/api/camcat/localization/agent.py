@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from camcat.agent.scoped_edit import ClipGain, literal_timeline_edit
 from camcat.domain.project import AudioTrack, EditingProjectV2, VideoSegment, VideoTrack
@@ -39,6 +39,13 @@ class AfterEditLocalization(LocalizationAction):
 class StreamEditRequest(AgentEditRequest):
     after_edit: AfterEditLocalization | None = None
     shotcut_plan: ShotcutPlan | None = None
+    code_mode: bool = False
+
+    @model_validator(mode="after")
+    def exclusive_editor(self) -> Self:
+        if self.code_mode and (self.after_edit or self.shotcut_plan is not None):
+            raise ValueError("代码剪辑、手工参数和翻译配音请分次提交。")
+        return self
 
 
 class AgentDispatchResponse(BaseModel):

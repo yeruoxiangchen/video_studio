@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Literal
 
 from camcat.agent.direction import FilmPlan, Policy, Scene, durations, structured, within_budget
 from camcat.agent.errors import AgentInputError
+from camcat.agent.video_generation import (
+    REFERENCE_SELECTION_SYSTEM,
+    CameraStep,
+    MotionReferenceChoice,
+    chosen_guide_index,
+    explicit_camera_slide,
+)
 from camcat.agent.visual_edit import primary_segments
 from camcat.domain.commands import (
     AddTrack,
@@ -30,10 +38,12 @@ from camcat.domain.project import (
     VideoSegment,
     VideoTrack,
 )
+from camcat.editing.text import mask_quoted_text, negated_prefix
 from camcat.retrieval.service import RetrievalService
+from camcat.services.generation_prompt import rewrite_ltx_prompt
 from camcat.services.object_store import ObjectStore
 from camcat.services.providers import QwenChatClient
-from camcat.services.video_generation import VideoGenerationService
+from camcat.services.video_generation import MotionGuide, VideoGenerationService
 from camcat.services.visual_edit_review import VisualEditReviewer
 
 from videostudio.delivery import authorized, generate_source
@@ -141,6 +151,69 @@ PLAN_INSTRUCTIONS = (
 )
 
 
+def requested_pictures(brief: str) -> list[str]:
+    """Bind an unambiguous visual sequence to a recut, independently of the old goal."""
+    text = mask_quoted_text(brief)
+    pattern = re.compile(
+        r"(首先|先|然后|接着|再|最后)\s*(?:展示|呈现|切到|切换到|出现|看|拍摄|拍)"
+        r"([^，,。；;\n]{1,300})"
+    )
+    result: list[str] = []
+    for match in pattern.finditer(text):
+        prefix = re.split(r"[，,。；;\n]", text[: match.start()])[-1]
+        if negated_prefix(prefix) or bool(result) == (match[1] in {"先", "首先"}):
+            return []
+        picture = match[2].strip()
+        if not picture or re.search(r"字幕|标题|导出|剪辑|提亮|调色", picture):
+            return []
+        result.append(picture)
+    return result if len(result) >= 2 else []
+
+
+def requests_motion_reference(brief: str, picture: str) -> bool:
+    if re.search(
+        r"(?:不要|不使用|禁止|不用|无需|不许).{0,6}(?:运镜参考|参考|引导)"
+        r"|(?:no|without|avoid|do not use) (?:motion )?(?:reference|guide)",
+        mask_quoted_text(brief),
+        re.I,
+    ):
+        return False
+    return bool(
+        re.search(
+            r"第一人称|主观视角|跟拍|跟随|平移|横移|推进|抬镜|运镜|手持|穿行"
+            r"|\b(?:pov|first.person|tracking|truck[s]?|dolly|dollies|handheld|tilt[s]?)\b",
+            mask_quoted_text(picture),
+            re.I,
+        )
+    )
+
+
+def tracking_repair(
+    brief: str, picture: str, *, has_image: bool, enabled: bool, duration_us: int
+) -> Literal["slide_left", "slide_right"] | None:
+    if has_image or not enabled or duration_us > 5_000_000:
+        return None
+    if not requests_motion_reference(brief, picture):
+        return None
+    requested = explicit_camera_slide(brief)
+    observed = explicit_camera_slide(picture)
+    return requested if requested and observed in (None, requested) else None
+
+
+def description_for_generator(prompt: str, picture: str, feedback: str, grounded: bool) -> str:
+    if feedback and feedback != prompt:
+        prompt += ". Revision for this shot: " + feedback
+    if not grounded:
+        return prompt[:1850] + ". Clean footage, no titles, lettering, watermark or captions."
+    if re.search(r"第一人称|主观视角|\b(?:pov|first.person)\b", picture, re.I):
+        prompt = (
+            "First-person camera viewpoint. The lens itself moves at eye level. "
+            "Describe the view ahead and the motion of the surroundings, not a person "
+            "seen from behind. " + prompt
+        )
+    return prompt
+
+
 class Production:
     def __init__(
         self,
@@ -191,6 +264,13 @@ class Production:
             "previous_goal": project.goal if clips else "",
         }
         required = len(clips) if clips else self.policy.count
+        requested = requested_pictures(self.brief) if clips else []
+        if requested and len(requested) == len(clips):
+            # The old order describes the problem, so do not use it as the target.
+            data["previous_goal"] = ""
+            data["required_pictures_in_order"] = requested
+        else:
+            requested = []
         for _ in range(2):
             plan = structured(self.llm, FilmPlan, PLAN_INSTRUCTIONS, data)
             if max(self.policy.sources, default=0) > len(plan.scenes):
@@ -206,6 +286,16 @@ class Production:
             if required and len(plan.scenes) != required:
                 data["correction"] = f"Return exactly {required} shots."
                 continue
+            if requested:
+                plan = plan.model_copy(
+                    update={
+                        "story": "，然后".join(requested)[:320],
+                        "scenes": [
+                            scene.model_copy(update={"picture": picture})
+                            for scene, picture in zip(plan.scenes, requested, strict=True)
+                        ],
+                    }
+                )
             total = self.policy.total_us or round(sum(s.seconds for s in plan.scenes) * 1e6)
             if total > 90_000_000 and not clips:
                 data["correction"] = "A single film can be up to 90 seconds."
@@ -285,6 +375,35 @@ class Production:
 
         return authorized("search_library", self.version, parameters, retrieve)
 
+    def motion_reference(
+        self, scene: Scene, length: int, portrait: bool, feedback: str
+    ) -> MotionGuide | None:
+        if (
+            not self.generator
+            or not self.generator.camera_enabled
+            or not requests_motion_reference(self.brief, scene.picture + " " + scene.prompt)
+        ):
+            return None
+        guides = self.generator.motion_guides(length, portrait=portrait)
+        if not guides:
+            return None
+        choice = structured(
+            self.llm,
+            MotionReferenceChoice,
+            REFERENCE_SELECTION_SYSTEM,
+            {
+                "instruction": scene.picture,
+                "previous_review": feedback,
+                "reference_generator": self.generator.depth_model,
+                "candidates": [
+                    {"number": i, "description": g.description, "seconds": g.frames / g.fps}
+                    for i, g in enumerate(guides, 1)
+                ],
+            },
+        )
+        index = chosen_guide_index(choice, len(guides))
+        return guides[index] if index is not None else None
+
     def generate(
         self,
         project: EditingProjectV2,
@@ -298,11 +417,53 @@ class Production:
             raise AgentInputError(
                 "没有符合要求的备用画面，当前任务不能生成新镜头。", code="director_source"
             )
-        prompt = scene.prompt
-        if feedback and feedback != prompt:
-            prompt += ". Revision for this shot: " + feedback
-        prompt = prompt[:1850] + ". Clean footage, no titles, lettering, watermark or captions."
-        scope = json.dumps([self.session, self.version, shot, attempt, prompt], ensure_ascii=False)
+        portrait = project.canvas.height > project.canvas.width
+        image = self.initial_image if shot == 1 else None
+        slide = tracking_repair(
+            self.brief,
+            scene.picture,
+            has_image=bool(image),
+            enabled=attempt > 1
+            and self.generator.camera_enabled
+            and self.generator.generated_depth_enabled,
+            duration_us=length,
+        )
+        guide = None if image or slide else self.motion_reference(scene, length, portrait, feedback)
+        grounded = self.generator.prompt_strategy == "grounded" and self.generator.model in {
+            "ltxv13b",
+            "ltx23_22b",
+        }
+        prompt = description_for_generator(scene.prompt, scene.picture, feedback, grounded)
+        if grounded:
+            prompt = rewrite_ltx_prompt(
+                self.llm,
+                prompt,
+                model=self.generator.model,
+                duration_us=length,
+                initial_image=image,
+                camera=explicit_camera_slide(scene.picture),
+            )
+        scope = json.dumps(
+            [self.session, self.version, shot, attempt, prompt, guide.id if guide else slide],
+            ensure_ascii=False,
+        )
+        depth_guide = None
+        if slide:
+            preview = generate_source(
+                self.generator.generate,
+                base_version=self.version,
+                session_id=self.session,
+                scope=scope + "/camera",
+                prompt=prompt,
+                negative_prompt="",
+                portrait=portrait,
+                duration_us=length,
+                persistent=False,
+                attempt=attempt,
+                camera_path=[CameraStep(motion=slide, weight=1)],
+            )
+            depth_guide = self.generator.camera_guide(preview)
+            scope += "/camera-depth"
         source = generate_source(
             self.generator.generate,
             base_version=self.version,
@@ -310,12 +471,15 @@ class Production:
             scope=scope,
             prompt=prompt,
             negative_prompt="",
-            portrait=project.canvas.height > project.canvas.width,
+            portrait=portrait,
             duration_us=length,
             persistent=not has_uploads(project),
             attempt=attempt,
-            initial_image=self.initial_image if shot == 1 else None,
+            initial_image=image,
+            motion_guide=guide,
+            generated_depth_guide=depth_guide,
         )
+        source.metadata["generation_prompt_strategy"] = "grounded" if grounded else "baseline"
         return Take(source, 0, int(source.metadata["duration_us"]), scene.picture)
 
     def music(self, project: EditingProjectV2, length: int, mood: str) -> list[DomainEditCommand]:

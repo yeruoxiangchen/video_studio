@@ -51,6 +51,25 @@ DECIDE = (
 )
 
 
+def failed_retake(
+    action: str, issue: Finding, remaining: list[Finding], error: AgentInputError
+) -> Trial | None:
+    """Preserve a real, already screened cut if the provider fails during a repair."""
+    if action != "generate_video" or error.error_code not in {
+        "generation_provider",
+        "generation_timeout",
+        "generation_media",
+    }:
+        return None
+    return Trial(
+        tool="generate_video",
+        target=issue.segment_id,
+        accepted=False,
+        remaining=remaining,
+        reason=error.public_message,
+    )
+
+
 class Director(Production):
     def watch(self, project: EditingProjectV2, plan: FilmPlan, previews: Previews) -> ReviewResult:
         session = EditingSessionResponse(
@@ -357,6 +376,7 @@ class Director(Production):
             initial = best.issues
             edits: list[DomainEditCommand] = []
             history: list[Trial] = []
+            provider_failure = ""
             tried: dict[tuple[str, str], list[Decision]] = {}
             blocked: set[tuple[str, str]] = set()
             while best.issues and len(history) < 3:
@@ -389,9 +409,24 @@ class Director(Production):
                 if not decision or decision.action == "stop":
                     blocked.add(issue.key)
                     continue
-                commands = self.propose(
-                    project, plan, issue, decision, previews, options, len(history) + 1, attempts
-                )
+                try:
+                    commands = self.propose(
+                        project,
+                        plan,
+                        issue,
+                        decision,
+                        previews,
+                        options,
+                        len(history) + 1,
+                        attempts,
+                    )
+                except AgentInputError as exc:
+                    failed = failed_retake(decision.action, issue, best.issues, exc)
+                    if failed is None:
+                        raise
+                    history.append(failed)
+                    provider_failure = failed.reason
+                    break
                 attempts.append(decision)
                 candidate = reduce_commands(project, commands).project if commands else project
                 accepted = False
@@ -432,6 +467,8 @@ class Director(Production):
                 semantic_shot=None,
             )
             summary = report.summary()
+            if provider_failure:
+                summary += " 重拍中止。" + provider_failure
             if report.remaining and self.policy.export:
                 summary += " 已保留草稿，自动导出暂停。"
             final = primary_segments(project)

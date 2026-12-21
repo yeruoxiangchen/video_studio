@@ -134,6 +134,8 @@ type WorkspaceController = {
   apiBase: string;
   query: string;
   setQuery: (value: string) => void;
+  codeMode: boolean;
+  setCodeMode: (enabled: boolean) => void;
   status: WorkspaceStatus;
   error?: string;
   progress?: number;
@@ -214,6 +216,7 @@ function useWorkspaceController({
     try { sessionStorage.setItem(draftKey, value); } catch { /* Editing still works without storage. */ }
   }
   const initialSubmission = useRef(Boolean(initialInstruction));
+  const [codeMode, setCodeMode] = useState(false);
   const searchInFlight = useRef(false);
   const [status, setStatus] = useState<WorkspaceStatus>("idle");
   const [error, setError] = useState<string>();
@@ -412,7 +415,7 @@ function useWorkspaceController({
         session = await api.createEditingSession(undefined, trimmedQuery, sourceUpload.job_id, project?.project_id);
         setEditingSession(session);
       }
-      if (session && !shotcutPlan) {
+      if (session && !shotcutPlan && !codeMode) {
         const dispatched = await api.dispatchAgentAction(session.editing_session_id, session.state_version, trimmedQuery);
         setEditingSession(dispatched.session);
         if (dispatched.action === "clarify") {
@@ -434,6 +437,7 @@ function useWorkspaceController({
         query: editInstruction,
         afterEdit,
         shotcutPlan,
+        codeMode: codeMode && !shotcutPlan,
         sourceJobId: sourceUpload?.job_id,
         projectId: project?.project_id,
         currentSession: session,
@@ -695,6 +699,7 @@ function useWorkspaceController({
     panel, setPanel, focusAssistant,
     query,
     setQuery,
+    codeMode, setCodeMode,
     status,
     error,
     progress,
@@ -979,7 +984,7 @@ function TopHeader({ workspace }: { workspace: WorkspaceController }) {
     <header data-testid="app-header" className="studio-header">
       <div className="flex min-w-0 items-center gap-3">
         <button type="button" onClick={workspace.onBack} aria-label="返回项目列表" className="flex shrink-0 items-center gap-2 pr-2 text-white transition hover:opacity-80">
-          <PixelCatLogo className="h-8 w-8" />
+          <VideoStudioLogo className="h-8 w-8" />
           <span className="text-[26px] font-black leading-none tracking-normal">剪辑工作台</span>
         </button>
         <span className="h-5 w-px shrink-0 bg-[#25282b]" />
@@ -1474,13 +1479,13 @@ function EditorWorkspace({ workspace }: { workspace: WorkspaceController }) {
           }} aspectRatio={aspectRatio} />
         {playError && <p role="alert" className="text-xs text-amber-200">{playError}</p>}
         {shotcutJob && <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 p-3 text-xs text-zinc-300">
-          <span>{showCut ? "Shotcut 成片预览" : "网页草稿"}</span>
+          <span>{showCut ? (render?.code_backend === "remotion" ? "Remotion 成片预览" : "Shotcut 成片预览") : "网页草稿"}</span>
           <button type="button" className="text-sky-200" onClick={() => {
             videoRef.current?.pause();
             pending.current = undefined;
             setCursor(0);
             setShowDraftFor(showCut ? shotcutJob : undefined);
-          }}>{showCut ? "查看网页草稿" : "查看 Shotcut 成片"}</button>
+          }}>{showCut ? "查看网页草稿" : render?.code_backend === "remotion" ? "查看 Remotion 成片" : "查看 Shotcut 成片"}</button>
         </div>}
         {!showCut && <>
           <EditingPlan clips={visiblePlan} subtitles={visibleSubtitles} workspace={workspace} activeTab={planTab} onTabChange={setPlanTab} onSeek={seek} />
@@ -1554,7 +1559,7 @@ function VideoPreview({ videoUrl, videoRef, onLoaded, onTime, onPlaying, onError
             <div className="absolute inset-0 grid place-items-center bg-[radial-gradient(circle_at_center,rgba(56,189,248,0.08),transparent_34%),linear-gradient(145deg,#0b0d0e,#050606)]">
               <div className="flex flex-col items-center text-center">
                 <span className="grid h-16 w-16 place-items-center rounded-[18px] border border-[#263039] bg-[#101417] text-[#dff5ff] shadow-[0_0_36px_rgba(56,189,248,0.08)]">
-                  <PixelCatLogo className="h-9 w-9" />
+                  <VideoStudioLogo className="h-9 w-9" />
                 </span>
                 <div className="mt-4 text-[15px] font-semibold text-[#dce2e7]">上传视频或输入多模态检索需求</div>
                 <div className="mt-1.5 text-[11px] text-[#69717b]">可在剪辑助手中添加原片或输入需求</div>
@@ -2021,11 +2026,15 @@ function FinalOutputCard({ workspace }: { workspace: WorkspaceController }) {
             {workspace.renderResult.result.shotcut_download_url ? (
               <a className="inline-flex items-center gap-1.5 text-sky-300 hover:underline"
                  href={workspace.renderResult.result.shotcut_download_url} download>
-                <Download className="h-3.5 w-3.5" /> 下载 Shotcut 工程
+                <Download className="h-3.5 w-3.5" />
+                {workspace.renderResult.result.code_backend === "remotion" ? "下载 Remotion 与 Shotcut 工程" : "下载 Shotcut 工程"}
               </a>
             ) : <span>工程素材已过期</span>}
             <p>解压后用 Shotcut 打开 edit.mlt。{workspace.renderResult.result.shotcut_mixdown
               ? "原有字幕和音轨已合成到基础视频。" : "工程包包含所用原片，请谨慎分享。"}</p>
+            {workspace.renderResult.result.code_backend === "remotion" && (
+              <p>Remotion 工程按镜头拆分成片，效果已合成。进入 remotion 目录执行 npm ci 和 npm run dev。</p>
+            )}
             {workspace.renderResult.result.shotcut_expires_at && (
               <p>工程保留至 {new Date(workspace.renderResult.result.shotcut_expires_at).toLocaleString()}</p>
             )}
@@ -2127,8 +2136,20 @@ function AgentInputBar({ workspace }: { workspace: WorkspaceController }) {
     try { recognition.start(); } catch { setListening(false); setVoiceError("无法启动麦克风，请直接输入。"); }
   }
 
+  const revision = workspace.editingSession?.state.metadata?.code_revision;
   return (
     <form onSubmit={submit} className="agent-input rounded-[18px] border border-[#202326] bg-[#111213] p-3">
+      {revision && (
+        <details className="mb-2 text-[11px] text-zinc-300">
+          <summary className="cursor-pointer text-sky-200">剪辑程序与审片记录</summary>
+          <div className="mt-2 max-h-48 space-y-1 overflow-auto">
+            <pre aria-label="剪辑程序源码" className="whitespace-pre-wrap break-words rounded-md bg-black/40 p-2">{revision.source}</pre>
+            {revision.feedback.map((text, i) => (
+              <p className="break-words" key={i}>第 {i+1} 次 · {i + 1 === revision.attempts ? "通过" : "修订"}　{text}</p>
+            ))}
+          </div>
+        </details>
+      )}
       <div className="mb-2 flex flex-wrap gap-1.5">
         <InputToolButton type="button" disabled={busy} onClick={() => fileInputRef.current?.click()}>
           {workspace.status === "uploading" ? (
@@ -2140,6 +2161,10 @@ function AgentInputBar({ workspace }: { workspace: WorkspaceController }) {
         </InputToolButton>
         <InputToolButton type="button" disabled={busy} onClick={() => imageInputRef.current?.click()}>
           <ImageIcon className="h-3.5 w-3.5" /> {workspace.queryImageName ?? "参考图"}
+        </InputToolButton>
+        <InputToolButton disabled={busy} pressed={workspace.codeMode}
+          onClick={() => workspace.setCodeMode(!workspace.codeMode)}>
+          编程剪辑
         </InputToolButton>
         {workspace.editingSession && (
           <ShotcutPanel
@@ -2157,7 +2182,10 @@ function AgentInputBar({ workspace }: { workspace: WorkspaceController }) {
           <Clock3 className="h-3.5 w-3.5" /> 回退
         </InputToolButton>
       </div>
-      {/^用 Shotcut/i.test(workspace.query) && (
+      {workspace.codeMode && (
+        <p className="mb-2 text-[11px] text-sky-200">VideoStudio 自动编写 Python、预览审片并导出工程。需要 React 工程时，在需求里写“用 Remotion”。</p>
+      )}
+      {!workspace.codeMode && /^用 Shotcut/i.test(workspace.query) && (
         <p className="mb-2 text-[11px] text-sky-200">可修改下方参数。单独导出成片和工程，网页草稿保留原剪辑。</p>
       )}
       <div className="relative">
@@ -2237,26 +2265,29 @@ function InputToolButton({
   type = "button",
   onClick,
   disabled,
+  pressed,
 }: {
   children: React.ReactNode;
   type?: "button" | "submit";
   onClick?: () => void | Promise<void>;
   disabled?: boolean;
+  pressed?: boolean;
 }) {
   return (
     <button
       type={type}
       onClick={onClick}
+      aria-pressed={pressed}
       disabled={disabled}
-      className="inline-flex items-center gap-1.5 rounded-full border border-[#25282b] bg-[#0a0b0c] px-2.5 py-1 text-[10px] font-medium text-[#9ca3af] transition hover:border-[#34383c] hover:text-white disabled:cursor-not-allowed disabled:opacity-45"
+      className="inline-flex items-center gap-1.5 rounded-full border border-[#25282b] bg-[#0a0b0c] px-2.5 py-1 text-[10px] font-medium text-[#9ca3af] transition hover:border-[#34383c] hover:text-white aria-pressed:border-sky-500/50 aria-pressed:text-sky-200 disabled:cursor-not-allowed disabled:opacity-45"
     >
       {children}
     </button>
   );
 }
 
-function PixelCatLogo({ className = "h-7 w-7" }: { className?: string }) {
-  return (<svg className={`${className ?? "h-8 w-8"} shrink-0 text-white`} viewBox="0 0 24 24" aria-label="剪辑工作台标志" role="img" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M3 9h18M9 3 6 9m10-6-3 6m-3 3 6 3-6 3v-6Z"/></svg>);
+function VideoStudioLogo({ className = "h-7 w-7" }: { className?: string }) {
+  return (<svg className={`${className ?? "h-8 w-8"} shrink-0 text-white`} viewBox="0 0 24 24" aria-label="VideoStudio 剪辑工作台标志" role="img" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M3 9h18M9 3 6 9m10-6-3 6m-3 3 6 3-6 3v-6Z"/></svg>);
 }
 
 function formatTime(value: number) {

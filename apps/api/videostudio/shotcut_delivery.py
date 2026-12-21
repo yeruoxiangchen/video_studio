@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from camcat.domain.project import Transform
+from camcat.domain.shotcut import CodeRevision
 from camcat.models import Job
 from camcat.rendering.fingerprint import sha256_file
 from camcat.rendering.materialization import MaterializedSources
@@ -17,6 +18,7 @@ from camcat.repositories import JobRepository
 from camcat.services.object_store import ObjectStore
 from camcat.timeline.schemas import CompiledTimelineV2
 
+from videostudio.code_project import finish
 from videostudio.shotcut import Cut, Plan, render
 
 
@@ -95,6 +97,11 @@ def publish(
         )
         heartbeat()
         jobs.checkpoint(job, "shotcut_verified", {"tools": result.tools, "frames": result.frames})
+        revision = None
+        if raw := job.payload.get("code_revision"):
+            revision = CodeRevision.model_validate(raw)
+            result = finish(result, revision, Path(tmp), heartbeat, timeout)
+            jobs.checkpoint(job, "program_exported", {"backend": revision.backend})
         sid = str(timeline.session_id)
         if expires_at is not None and expires_at <= datetime.now(UTC):
             raise ValueError("原片已过期，请重新上传。")
@@ -114,7 +121,8 @@ def publish(
             "state_hash": timeline.state_hash,
             "compiled_timeline_hash": timeline.compiled_hash,
             "output_key": output_key,
-            "renderer": "shotcut",
+            "renderer": revision.backend if revision else "shotcut",
+            **({"code_backend": revision.backend} if revision else {}),
             "shotcut_tools": result.tools,
             "shotcut_plan": plan.model_dump(mode="json"),
             "shotcut_archive_key": archive_key,

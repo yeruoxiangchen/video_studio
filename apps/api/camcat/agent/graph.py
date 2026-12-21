@@ -223,6 +223,8 @@ class CamCatState(TypedDict, total=False):
     domain_commands: list[dict[str, Any]]
     simulated_document: dict[str, Any]
     cut_review: dict[str, Any]
+    code_mode: bool
+    code_review: dict[str, Any]
     shotcut_plan: dict[str, Any] | None
     film_plan: dict[str, Any]
     final_answer: str
@@ -322,8 +324,8 @@ class CamCatGraph:
         )
         graph.add_node("persistence", self._traced("persistence", self.persist))
         graph.add_node("review_cut", self._traced("review_cut", self.review_cut))
-        graph.add_edge("review_cut", "persistence")
         if videostudio_mcp_enabled:
+            from videostudio.code_run import needs_film
             from videostudio.live import eligible
             from videostudio.shotcut import requested as shotcut_requested
 
@@ -333,6 +335,17 @@ class CamCatGraph:
             graph.add_node("assemble_film", self._traced("assemble_film", self.assemble_film))
             graph.add_edge("plan_film", "assemble_film")
             graph.add_edge("assemble_film", "review_cut")
+            graph.add_node("code_edit", self._traced("code_edit", self.code_edit))
+            graph.add_edge("code_edit", "persistence")
+            graph.add_conditional_edges(
+                "review_cut",
+                lambda s: (
+                    "code_edit"
+                    if s.get("code_mode") and not s["cut_review"]["remaining"]
+                    else "persistence"
+                ),
+                {"code_edit": "code_edit", "persistence": "persistence"},
+            )
 
             def start_edit(state: CamCatState) -> str:
                 if (
@@ -342,6 +355,13 @@ class CamCatGraph:
                 ):
                     return "general"
                 instruction = state.get("query_text", "")
+                if state.get("code_mode"):
+                    project = EditingProjectV2.model_validate(state["current_document"])
+                    return (
+                        "film"
+                        if needs_film(project, instruction, bool(state.get("query_image_base64")))
+                        else "code"
+                    )
                 if state.get("shotcut_plan") is not None or (
                     shotcut_requested(instruction) and not state.get("query_image_base64")
                 ):
@@ -360,6 +380,7 @@ class CamCatGraph:
                 start_edit,
                 {
                     "tools": "videostudio",
+                    "code": "code_edit",
                     "shotcut": "shotcut_edit",
                     "general": "understand_requirement",
                     "cut": "review_cut",
@@ -372,6 +393,7 @@ class CamCatGraph:
                 {"validate": "validate_project", "general": "understand_requirement"},
             )
         else:
+            graph.add_edge("review_cut", "persistence")
             graph.add_edge(START, "understand_requirement")
         graph.add_edge("understand_requirement", "plan_query")
         graph.add_edge("plan_query", "retrieve_material")
@@ -442,6 +464,59 @@ class CamCatGraph:
             "node_trace": [],
             "explicit_filters": state.get("explicit_filters", {}),
         }
+
+    def code_edit(self, state: CamCatState) -> dict[str, Any]:
+        from videostudio.code_run import produce
+
+        from camcat.domain.commands import SetCodeRevision
+
+        if self.review_store is None or self.preview_root is None or self.visual_reviewer is None:
+            raise AgentInputError("代码剪辑需要配置素材存储和视觉审片服务。", code="code_config")
+        project = EditingProjectV2.model_validate(
+            state.get("simulated_document") or state["current_document"]
+        )
+        seed = source_video_commands(project)
+        draft = reduce_commands(project, seed).project if seed else project
+        snapshot = EditingSessionResponse(
+            editing_session_id=UUID(state["session_id"]),
+            state_version=state["base_version"],
+            state=draft,
+            updated_at=datetime.now(UTC),
+        )
+        brief = state["query_text"]
+        cut, receipt = produce(
+            snapshot,
+            brief,
+            store=self.review_store,
+            root=self.preview_root,
+            llm=self.llm,
+            reviewer=self.visual_reviewer,
+            prepared=bool(state.get("film_plan")),
+        )
+        command = SetCodeRevision(revision=receipt)
+        updated = reduce_commands(cut.state, [command]).project
+        edits = [*seed, *cut.commands, command]
+        message = f"剪辑程序已通过审片，共尝试 {receipt.attempts} 次。{receipt.feedback[-1]}"
+        changes: CamCatState = {
+            "domain_commands": [
+                *state.get("domain_commands", []),
+                *(c.model_dump(mode="json") for c in edits),
+            ],
+            "simulated_document": updated.model_dump(mode="json", by_alias=True),
+            "intent": state.get("intent")
+            or RequirementIntent(search_query="", operation_scope="structural").model_dump(
+                mode="json"
+            ),
+            "code_review": {
+                "backend": receipt.backend,
+                "attempts": receipt.attempts,
+                "feedback": receipt.feedback,
+                "summary": message,
+            },
+            "route_sequence": [*state.get("route_sequence", []), "code_edit"],
+            "final_answer": message,
+        }
+        return {**changes, **self.validate_project({**state, **changes})}
 
     def shotcut_edit(self, state: CamCatState) -> dict[str, Any]:
         from videostudio.shotcut import Plan, plan_edit
@@ -2932,6 +3007,10 @@ class CamCatGraph:
         requested = requests_export(state.get("query_text", ""))
         if state.get("defer_render") or state.get("intent", {}).get("preview_only"):
             return False
+        if state.get("code_review"):
+            return requests_export(state["query_text"]) is not False and not re.search(
+                r"只(?:要|做|看|生成)?(?:草稿|预览)|暂不导出|先别导出", state["query_text"]
+            )
         if state.get("film_plan"):
             return (
                 Policy.read(state.get("query_text", "")).export

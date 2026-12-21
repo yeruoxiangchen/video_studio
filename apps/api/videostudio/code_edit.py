@@ -1,0 +1,218 @@
+"""Apply proposals to a disposable snapshot. Only LangGraph's CAS node persists it."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import partial
+from typing import Literal
+from uuid import uuid4
+
+from camcat.agent.errors import AgentInputError
+from camcat.agent.visual_edit import primary_segments
+from camcat.domain.commands import (
+    DomainEditCommand,
+    MoveSegment,
+    RemoveSegment,
+    SetCodeRevision,
+    SplitSegment,
+)
+from camcat.domain.project import EditingProjectV2, StrictModel, VideoTrack
+from camcat.domain.reducer import reduce_commands
+from camcat.domain.shotcut import Action, Blend, CodeRevision, Drop, Fade, Plan, Title
+from camcat.schemas import EditingSessionResponse
+from camcat.timeline.validator import content_hash
+
+from videostudio.delivery import authorized
+from videostudio.edit import micros, trim
+from videostudio.live import execute_edits
+from videostudio.program import Proposal
+
+
+@dataclass
+class Candidate:
+    state: EditingProjectV2
+    commands: list[DomainEditCommand]
+    effects: Plan
+
+
+class Order(StrictModel):
+    numbers: list[int]
+
+
+def binding(project: EditingProjectV2) -> str:
+    return content_hash([project.canvas.model_dump(), project.timeline.model_dump(mode="json")])
+
+
+def previous(project: EditingProjectV2) -> CodeRevision | None:
+    raw = project.metadata.get("code_revision")
+    if not raw:
+        return None
+    revision = CodeRevision.model_validate(raw)
+    return revision if revision.timeline_hash == binding(project) else None
+
+
+def remember(
+    candidate: Candidate,
+    source: str,
+    backend: Literal["shotcut", "remotion"],
+    feedback: list[str],
+    attempts: int,
+) -> SetCodeRevision:
+    return SetCodeRevision(
+        revision=CodeRevision(
+            source=source,
+            backend=backend,
+            effects=candidate.effects,
+            timeline_hash=binding(candidate.state),
+            feedback=feedback,
+            attempts=attempts,
+        )
+    )
+
+
+def _standalone(project: EditingProjectV2) -> VideoTrack:
+    tracks = [t for t in project.timeline.tracks if t.segments]
+    if len(tracks) != 1 or not isinstance(tracks[0], VideoTrack) or project.timeline.transitions:
+        raise AgentInputError("主轨关联了其他轨道或转场，不能单独改变顺序。", code="linked_tracks")
+    return tracks[0]
+
+
+def remove_interval(
+    session: EditingSessionResponse, start_s: float, end_s: float
+) -> list[DomainEditCommand]:
+    track = _standalone(session.state)
+    shots = primary_segments(session.state)
+    start, end = micros(start_s), micros(end_s)
+    total = sum(s.timeline_duration_us for s in shots)
+    if not 0 <= start < end <= total or end - start == total:
+        raise ValueError("删除范围必须在时间线内，且至少保留一段画面。")
+    commands: list[DomainEditCommand] = []
+    for i, shot in enumerate(shots, 1):
+        length = shot.timeline_duration_us
+        left = max(0, start - shot.timeline_start_us)
+        right = min(length, end - shot.timeline_start_us)
+        if right <= left:
+            continue
+        if left == 0 and right == length:
+            commands.append(RemoveSegment(track_id=track.track_id, segment_id=shot.segment_id))
+        elif left == 0:
+            commands.append(trim(session, i, right / 1e6, length / 1e6))
+        else:
+            if right < length:
+                commands.append(
+                    SplitSegment(
+                        segment_id=shot.segment_id,
+                        right_segment_id=str(uuid4()),
+                        at_source_us=shot.source_start_us + round(right * shot.speed),
+                    )
+                )
+            commands.append(trim(session, i, 0, left / 1e6))
+    return commands
+
+
+def _arrange(project: EditingProjectV2, order: list[int]) -> list[DomainEditCommand]:
+    track = _standalone(project)
+    ids = [s.segment_id for s in primary_segments(project)]
+    wanted = [ids[i - 1] for i in order]
+    commands: list[DomainEditCommand] = [
+        RemoveSegment(track_id=track.track_id, segment_id=s) for s in ids if s not in wanted
+    ]
+    current = [s for s in ids if s in wanted]
+    for i, target in enumerate(wanted):
+        if current[i] != target:
+            commands.append(
+                MoveSegment(
+                    track_id=track.track_id, segment_id=target, before_segment_id=current[i]
+                )
+            )
+            current.remove(target)
+            current.insert(i, target)
+    return commands
+
+
+def _merge(
+    draft: EditingProjectV2,
+    final: EditingProjectV2,
+    proposal: Proposal,
+    commands: list[DomainEditCommand],
+) -> Plan:
+    original = previous(draft)
+    before = primary_segments(draft)
+    positions = {s.segment_id: i for i, s in enumerate(primary_segments(final), 1)}
+    effects: list[Action] = []
+    if original and not proposal.clear:
+        inherited = {s.segment_id: s.segment_id for s in before}
+        for command in commands:
+            if isinstance(command, SplitSegment):
+                inherited[command.right_segment_id] = inherited.get(
+                    command.segment_id, command.segment_id
+                )
+        children: dict[str, list[int]] = {}
+        for segment_id, position in positions.items():
+            children.setdefault(inherited.get(segment_id, segment_id), []).append(position)
+        for effect in original.effects.actions:
+            if isinstance(effect, Title):
+                effects.append(effect)
+                continue
+            if isinstance(effect, Drop) or not 1 <= effect.shot <= len(before):
+                raise AgentInputError("请先清除旧效果再重排。", code="program_stale")
+            indices = children.get(before[effect.shot - 1].segment_id, [])
+            if not indices:
+                continue
+            if isinstance(effect, Blend):
+                if effect.shot == len(before) or indices[-1] + 1 not in children.get(
+                    before[effect.shot].segment_id, []
+                ):
+                    continue
+                indices = indices[-1:]
+            elif isinstance(effect, Fade):
+                indices = indices[:1] if effect.tool.startswith("fadeIn") else indices[-1:]
+            effects.extend(effect.model_copy(update={"shot": i}) for i in indices)
+    for change in proposal.effects.actions:
+        if (
+            not hasattr(change, "shot")
+            and not isinstance(change, Title)
+            or change.tool in {"trim_clip", "move_clip", "remove_clip", "split_clip"}
+        ):
+            raise AgentInputError("结构编辑请使用 arrange 或 cut_clip。", code="program_edit")
+        if hasattr(change, "shot") and change.shot > len(positions):
+            raise AgentInputError("效果引用的镜头不存在。", code="program_shot")
+        effects = [
+            x
+            for x in effects
+            if not (
+                x.tool == change.tool
+                and (
+                    (
+                        isinstance(x, Title)
+                        and isinstance(change, Title)
+                        and x.start_s == change.start_s
+                    )
+                    or (hasattr(x, "shot") and hasattr(change, "shot") and x.shot == change.shot)
+                )
+            )
+        ]
+        effects.append(change)
+    effects.sort(key=lambda item: 2 if isinstance(item, Title) else int(isinstance(item, Blend)))
+    return Plan(actions=effects)
+
+
+def apply_program(base: EditingSessionResponse, proposal: Proposal) -> Candidate:
+    project = base.state
+    commands: list[DomainEditCommand] = []
+    if proposal.order and proposal.order != list(range(1, len(primary_segments(project)) + 1)):
+        order = proposal.order
+        commands = authorized(
+            "arrange_clips",
+            base.state_version,
+            Order(numbers=order),
+            partial(_arrange, project, order),
+        )
+        if commands:
+            project = reduce_commands(project, commands).project
+    if proposal.edits:
+        edits = execute_edits(base.model_copy(update={"state": project}), actions=proposal.edits)
+        if edits:
+            project = reduce_commands(project, edits).project
+            commands.extend(edits)
+    return Candidate(project, commands, _merge(base.state, project, proposal, commands))

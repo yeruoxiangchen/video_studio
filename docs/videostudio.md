@@ -1,4 +1,6 @@
-# videostudio MCP
+# VideoStudio MCP
+
+要让 Agent 看素材、写 Python、审片并导出可编辑工程，参见[编程剪辑](code-agent.md)。
 
 ## 直接处理视频
 
