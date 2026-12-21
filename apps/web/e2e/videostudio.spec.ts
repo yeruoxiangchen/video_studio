@@ -6,13 +6,15 @@ const media = process.env.VIDEOSTUDIO_E2E_MEDIA;
 const generate = process.env.VIDEOSTUDIO_E2E_GENERATE === "1";
 
 async function openProject(page: Page) {
+  const name = "videostudio " + Date.now();
   await page.goto("/");
   await page.getByRole("button", { name: "新建项目", exact: true }).first().click();
-  await page.getByLabel("项目名称").fill("videostudio " + Date.now());
+  await page.getByLabel("项目名称").fill(name);
   await page.getByRole("button", { name: "创建并打开" }).click();
+  return name;
 }
 
-async function edit(page: Page, request: APIRequestContext, text: string) {
+async function edit(page: Page, request: APIRequestContext, text: string, versionDelta = 1) {
   const stream = page.waitForResponse(r => r.url().endsWith("/agent/stream")
     && r.request().method() === "POST", {timeout: 100_000});
   const input = page.getByLabel("剪辑需求", { exact: true });
@@ -23,12 +25,13 @@ async function edit(page: Page, request: APIRequestContext, text: string) {
   const done = /event: completed\r?\ndata: (.+)/.exec(events);
   expect(done, events.slice(-650)).toBeTruthy();
   const data = JSON.parse(done![1]);
-  expect(data.session.state_version).toBe(res.request().postDataJSON().base_version + 1);
+  expect(data.session.state_version).toBe(res.request().postDataJSON().base_version + versionDelta);
   const run = await (await request.get(api + "/api/v1/graph-runs/" + data.graph_run_id)).json();
   expect(run.status).toBe("succeeded");
   const tools = run.node_trace.flatMap((node: {mcp_calls?: {tool: string}[]}) =>
     node.mcp_calls?.map(c => c.tool) ?? []);
-  return { ...data, tools };
+  return { ...data, tools, review: run.node_trace.find((node: {node_name: string}) =>
+    node.node_name === "review_cut")?.cut_review };
 }
 
 async function checkRender(page: Page, request: APIRequestContext, jobId: string, path: string) {
@@ -81,10 +84,83 @@ test("upload, edit with Qwen via MCP, reject stale update, export and download",
   }});
   expect(stale.status()).toBe(409);
   const next = await edit(page, request, "在第0秒到0.3秒添加字幕「春天」，然后导出视频。");
-  expect(next.tools).toEqual(["get_timeline", "add_subtitle", "render_video"]);
+  expect(next.tools).toEqual(["get_timeline", "add_subtitle", "get_timeline",
+    "render_preview", "inspect_video", "render_video"]);
+  expect(next.review.previews).toBe(1);
   expect(next.session.state_version).toBe(first.session.state_version + 1);
   const duration = await checkRender(page, request, next.render_job_id, info.outputPath("edit.mp4"));
   expect(Math.abs(duration - 3)).toBeLessThan(0.1);
+});
+
+test("review the rendered cut, repair in one version, export and restore", async ({page, request}, info) => {
+  const alternate = process.env.VIDEOSTUDIO_ALTERNATE;
+  test.skip(!media || !alternate, "requires two different videos of at least 1.2 seconds");
+  const name = await openProject(page);
+  const created = page.waitForResponse(r => r.request().method() === "POST" &&
+    r.url().endsWith("/api/v1/editing/sessions"), {timeout: 320_000});
+  await page.locator('input[type="file"][accept="video/*"]').setInputFiles([media!, alternate!]);
+  const session = await (await created).json();
+  const url = api + "/api/v1/editing/sessions/" + session.editing_session_id;
+  const uploads = session.state.sources.filter((s: {origin:string}) => s.origin === "user_upload");
+  expect(uploads).toHaveLength(2);
+  const clip = { type: "video", source_id: uploads[0].source_id,
+    timeline_duration_us: 1200000, source_start_us: 0, source_duration_us: 1200000 };
+  const seeded = await request.post(url + "/commands", {data: {
+    base_version: session.state_version, reason: "原片中同一镜头重复一次，字幕位置超出顶部",
+    commands: [
+      {type: "add_track", track: {type: "video", track_id: "v", name: "画面", segments: [
+        {...clip, segment_id: "shot-1", timeline_start_us: 0},
+        {...clip, segment_id: "shot-2", timeline_start_us: 1200000},
+      ]}},
+      {type: "add_track", track: {type: "text", track_id: "c", name: "字幕", segments: [
+        {type: "text", segment_id: "caption", start_us: 150000, duration_us: 900000,
+          text: "微风中的花", style: {y: 0.01}},
+      ]}},
+    ],
+  }});
+  expect(seeded.ok(), (await seeded.text()).slice(0, 200)).toBe(true);
+  const draft = await seeded.json();
+  await page.goto("/");
+  await page.getByRole("button", {name: "打开项目 " + name, exact: true}).first().click();
+  const checked = await edit(page, request, "只检查成片，不要自动修复", 0);
+  expect(checked.session.state_version).toBe(draft.state_version);
+  expect(checked.render_job_id).toBeFalsy();
+  expect(checked.tools).toEqual(["get_timeline", "render_preview", "inspect_video"]);
+  expect(checked.review.remaining.map((i: {kind:string}) => i.kind)).toEqual(["duplicate_shot", "subtitle_bounds"]);
+  await expect(page.getByText(/还有 2 处待处理/).first()).toBeVisible();
+  const verifySubject = process.env.VIDEOSTUDIO_REVIEW_VISUAL === "1";
+  const instruction = verifySubject
+    ? "检查成片并自动修复，第二个镜头必须出现一朵白色的花，然后导出视频。"
+    : "检查成片并自动修复，然后导出视频。";
+  const fixed = await edit(page, request, instruction);
+  if (verifySubject) {
+    expect(fixed.review.semantic_shot).toBe(2);
+    expect(fixed.review.initial).toContainEqual(expect.objectContaining({kind: "visual_mismatch", shot: 2}));
+  }
+  expect(fixed.review.remaining).toEqual([]);
+  // A different part of the original may clear duplication but fail the subject check.
+  // The number of rejected trials depends on the real scene boundaries.
+  const rounds = fixed.review.rounds;
+  expect(rounds.filter((trial: {accepted:boolean}) => trial.accepted)).toHaveLength(2);
+  expect(rounds.length).toBeLessThanOrEqual(3);
+  expect(fixed.review.previews).toBe(1 + rounds.length);
+  expect(fixed.tools.filter((name: string) => name === "compare_versions")).toHaveLength(rounds.length);
+  expect(fixed.tools.filter((name: string) => name === "inspect_video")).toHaveLength(1 + rounds.length);
+  expect(fixed.tools.at(-1)).toBe("render_video");
+  const replacement = fixed.session.state.timeline.tracks[0].segments[1];
+  expect([replacement.source_id, replacement.source_start_us]).not.toEqual([uploads[0].source_id, 0]);
+  if (verifySubject) expect(replacement.source_id).toBe(uploads[1].source_id);
+  expect(fixed.session.state.timeline.tracks[1].segments[0].style.y).toBeGreaterThan(0.1);
+  const duration = await checkRender(page, request, fixed.render_job_id, info.outputPath("review.mp4"));
+  expect(Math.abs(duration - 2.4)).toBeLessThan(0.1);
+  await expect(page.getByText(verifySubject ? /已修复 3 处/ : /已修复 2 处/).first()).toBeVisible();
+  const restored = await request.post(url + "/rollback", {data: {
+    base_version: fixed.session.state_version, target_version: draft.state_version,
+  }});
+  expect(restored.ok()).toBe(true);
+  const rollback = await restored.json();
+  expect(rollback.state_version).toBe(fixed.session.state_version + 1);
+  expect(rollback.state.timeline).toEqual(draft.state.timeline);
 });
 
 test("generate a new shot through MCP and export", async ({page, request}, info) => {
@@ -92,6 +168,7 @@ test("generate a new shot through MCP and export", async ({page, request}, info)
   await openProject(page);
   const result = await edit(page, request, "生成一段2秒横屏视频，固定机位，一朵白色小花在微风里轻轻摇动。不要字幕，导出视频。");
   expect(result.tools).toContain("generate_video");
+  expect(result.tools).toContain("inspect_video");
   expect(result.tools.at(-1)).toBe("render_video");
   expect(result.session.state.sources.some((s: {origin:string}) => s.origin === "generated_video")).toBe(true);
   const duration = await checkRender(page, request, result.render_job_id, info.outputPath("generated.mp4"));

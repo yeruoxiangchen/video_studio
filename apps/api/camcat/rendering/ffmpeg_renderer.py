@@ -17,7 +17,7 @@ class FFmpegRenderError(RuntimeError):
 
 
 class FFmpegRenderer:
-    VERSION = "camcat-ffmpeg-renderer/v2-localization-4"
+    VERSION = "camcat-ffmpeg-renderer/v2-localization-5"
 
     def render(
         self,
@@ -238,9 +238,16 @@ class FFmpegRenderer:
             )
             current_audio = "amix"
         if profile.normalize_loudness:
-            filters.append(
-                f"[{current_audio}]loudnorm=I={profile.loudness_target_lufs:.10g}:TP={profile.loudness_true_peak_db:.10g}:LRA={profile.loudness_range_lu:.10g}[aout]"
+            normalize = (
+                f"loudnorm=I={profile.loudness_target_lufs:.10g}"
+                f":TP={profile.loudness_true_peak_db:.10g}:LRA={profile.loudness_range_lu:.10g}"
             )
+            # Short silent inputs can yield NaNs in loudnorm's linear mode.
+            # Supply one full analysis window and remove the padding before AAC.
+            seconds = timeline.frame_count * fps_den / fps_num
+            if seconds < 3:
+                normalize = f"apad=whole_dur=3.1,{normalize},atrim=duration={seconds:.9f}"
+            filters.append(f"[{current_audio}]{normalize}[aout]")
             current_audio = "aout"
 
         extras: list[str] = []

@@ -47,16 +47,19 @@ def explicit_music_policy(text: str) -> str | None:
     return _explicit_policy(mask_quoted_text(text), "music", "音乐|配乐")
 
 
-def delivery_constraints(text: str, supplied: Any = None) -> DeliveryConstraints:
+def delivery_constraints(
+    text: str, supplied: Any = None, *, standalone_generation: bool = False
+) -> DeliveryConstraints:
     raw = supplied if isinstance(supplied, dict) else {}
     # Hard prohibitions require an explicit instruction. The model's inferred
     # style preferences must not suppress source-speech captions or other edits.
     values: dict[str, Any] = {}
     # Requiring entire source files is stronger than preserving existing clip
     # bounds. Ground it in the instruction, rather than a model's default flag.
-    for key in ("use_all_sources",):
-        if isinstance(raw.get(key), bool):
-            values[key] = raw[key]
+    # Generation in an empty project has no uploads. Keep explicit instructions
+    # below, but don't let an inferred flag reject the first generated shot.
+    if not standalone_generation and isinstance(raw.get("use_all_sources"), bool):
+        values["use_all_sources"] = raw["use_all_sources"]
     if (
         isinstance(raw.get("clip_count"), int)
         and not isinstance(raw["clip_count"], bool)

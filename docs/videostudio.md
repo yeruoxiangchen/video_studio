@@ -12,6 +12,27 @@ Compose 默认设置 `CAMCAT_VIDEOSTUDIO_MCP_ENABLED=true`。更新 API 镜像�
 
 浏览器用例在 `apps/web/e2e/videostudio.spec.ts`。用 `VIDEOSTUDIO_E2E_MEDIA` 指向授权视频。要运行实际生成用例，另设 `VIDEOSTUDIO_E2E_GENERATE=1`。在 `apps/web` 下运行 `npm run e2e -- videostudio.spec.ts`。测试连接的网页和 API 地址分别由 `CAMCAT_E2E_BASE_URL` 和 `CAMCAT_E2E_API_BASE` 指定。
 
+## 在工作台复检成片
+
+先在项目里完成一次剪辑或生成。直接在「剪辑需求」中输入下面任意一句。
+
+| 输入 | 结果 |
+| --- | --- |
+| 只检查成片，不要自动修复 | 列出问题所在的镜头、时间区间和依据，保留当前版本 |
+| 检查成片并自动修复 | 从当前项目试选备用画面、移动字幕，合并保存通过复检的改动 |
+| 检查成片并自动修复，第二个镜头必须出现一朵白色的花，然后导出视频。 | 由视觉模型核对第二个镜头，复检后导出保留下来的版本 |
+
+开启 videostudio 后，Agent 在自动交付前也会复检一次。普通导出只报告问题。要求修复时最多尝试三次，每次只改一个目标。未通过的方案直接丢弃。三次都没有改善或没有备用素材时，时间线不变。若同时要求导出，输出采用最后保留的版本，未解决的问题仍列在工作台里。项目历史可以回退到修复前的版本。
+
+1. `review_cut` 节点调用 `render_preview`，沿用交付时的 FFmpeg 渲染器，预览长边最多 768 像素。临时文件随本轮请求结束清理。
+2. `inspect_video` 检查主轨素材区间和每个镜头的前、中、后段画面。字幕检查覆盖预计越界、两轨重叠和正脸遮挡。有字幕时额外渲染相同构图的无字幕画面，对比相同帧的人脸区域，至少两帧受到影响才报告遮挡。抽帧可能漏掉短暂事件或侧脸。
+3. 明确提出单个镜头的视觉要求时，配置的视觉服务会读取带字幕的合成片段。判断不确定时保留提示。画面不符或重复时，`search_clips` 从当前项目已分析的未用区间或备用视频里选取足够长的候选，`replace_clip` 保留原声和切点。变速镜头及参与转场的镜头只报告。此步骤不会触发新的付费生成。
+4. `update_subtitle` 尝试移动字幕。每次修改都重新渲染，`compare_versions` 要求目标问题消失、问题总数下降且没有新问题。所有通过的命令由原有版本检查一次写入。版本冲突返回 HTTP 409。
+
+通过 `GET /api/v1/graph-runs/{id}` 找到 `node_name=review_cut` 的节点，`cut_review` 包含初始问题、试改结果、剩余问题和抽检计数。上述复检工具由该节点按会话授权，适用于工作台内的 Agent。
+
+浏览器复检用例还需要将 `VIDEOSTUDIO_ALTERNATE` 指向另一段至少 1.2 秒的可用视频。设 `VIDEOSTUDIO_REVIEW_VISUAL=1` 时，用 MDN 的 CC0 红花原片和本地 LTX 生成的白花片段，核对指定画面的修复。集成测试见 `tests/integration/test_videostudio_review.py`。可选的 `VIDEOSTUDIO_REPORTER` 是[中新社记者郭超凯、徐朋朋的报道](https://commons.wikimedia.org/w/index.php?oldid=761637282)的 34.3 至 70.9 秒片段，按 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) 转码后，在测试中添加字幕进行遮挡检查。
+
 ## 独立命令行
 
 在 Linux 上用本地视频新建草稿，交给 MCP 客户端或本地模型剪辑，最后由 FFmpeg 输出带字幕的 MP4。基础工具可以直接调用，无需达芬奇、GPU 或模型服务。原片始终留在指定的素材目录。

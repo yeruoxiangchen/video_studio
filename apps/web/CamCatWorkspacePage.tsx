@@ -463,7 +463,8 @@ function useWorkspaceController({
         await followRender(result.renderJobId);
         return;
       }
-      setProgressLabel("剪辑领域命令已持久化为新版本");
+      setProgressLabel(result.agentRun?.node_trace?.some(item => item.cut_review)
+        ? undefined : "剪辑领域命令已持久化为新版本");
       setStatus("ready");
     } catch (caught) {
       setError(errorMessage(caught));
@@ -1835,6 +1836,7 @@ function EmptyTrackLabel({ text }: { text: string }) {
 
 function AgentChatPanel({ workspace }: { workspace: WorkspaceController }) {
   const runView = workspace.agentRun ? mapAgenticRunToWorkspace(workspace.agentRun) : undefined;
+  const review = runView?.review;
   const {assistantStatus} = workflowPresentation(workspace);
   const toolRows = runView?.trace.length ? runView.trace.slice(0, 5) : [];
 
@@ -1865,6 +1867,25 @@ function AgentChatPanel({ workspace }: { workspace: WorkspaceController }) {
               {workspace.progress !== undefined && <div className="mt-2 h-1 overflow-hidden rounded-full bg-black/30"><div className="h-full rounded-full bg-[#6cc7ff] transition-all" style={{ width: `${workspace.progress * 100}%` }} /></div>}
             </div>
           )}
+          {review && <div className="space-y-2 rounded-[12px] border border-[#24272a] bg-[#0c0d0e] p-3 text-[12px] leading-relaxed text-[#a8b8c4]">
+            <p role="status" className="text-[#e1e7ec]">{review.summary}</p>
+            <p>预览 {review.previews} 次 · 抽检 {review.checked_frames} 帧
+              {review.semantic_shot ? ` · 第${review.semantic_shot} 个镜头已核对画面要求` : " · 重复画面和字幕位置"}</p>
+            {review.initial.map((issue, index) => {
+              const open = review.remaining.some(item =>
+                item.kind === issue.kind && item.segment_id === issue.segment_id);
+              return <p key={index}>
+                <span className={open ? "text-amber-300" : "text-sky-300"}>{open ? "待处理" : "已修复"}</span>
+                {" "}第{issue.shot}个镜头 · {issue.start_s.toFixed(2)}–{issue.end_s.toFixed(2)} 秒
+                {" "}{issue.evidence}
+              </p>;
+            })}
+            {review.rounds.some(trial => !trial.accepted) && <p>复检未通过的改动已撤回。</p>}
+            {!!review.remaining.length && !review.repair_requested &&
+              <p>可输入“检查成片并自动修复”。有特定画面要求时，请一并写明镜头号和内容。</p>}
+            {!!review.remaining.length && review.repair_requested &&
+              <p>已保留通过复检的改动。仍需处理的镜头可补充素材或手动调整。</p>}
+          </div>}
           {(workspace.editingSession || workspace.agentRun || workspace.progressLabel) && !workspace.renderResult?.result?.output_url &&
             <CreateTaskBoardCard workspace={workspace} />}
           {toolRows.map((row) => (

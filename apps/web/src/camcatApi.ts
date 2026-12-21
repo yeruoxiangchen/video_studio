@@ -96,7 +96,28 @@ export type RankedSegment = {
   source_url: string;
 };
 
+export type CutFinding = {
+  kind: string;
+  segment_id: string;
+  shot: number;
+  start_s: number;
+  end_s: number;
+  evidence: string;
+};
+
+export type CutReview = {
+  summary: string;
+  repair_requested: boolean;
+  previews: number;
+  checked_frames: number;
+  semantic_shot: number | null;
+  initial: CutFinding[];
+  remaining: CutFinding[];
+  rounds: { tool: string; target: string; accepted: boolean; remaining: CutFinding[] }[];
+};
+
 export type NodeTraceItem = {
+  cut_review?: CutReview;
   node_name?: string;
   mcp_calls?: { tool: string; status: string; duration_ms: number }[];
   name?: string;
@@ -179,6 +200,7 @@ export type WorkspaceTraceRow = {
 };
 
 export type WorkspaceRunView = {
+  review?: CutReview;
   evidence: WorkspaceEvidenceItem[];
   trace: WorkspaceTraceRow[];
   selectedSegment?: RankedSegment;
@@ -719,6 +741,7 @@ export function mapAgenticRunToWorkspace(run: AgenticSearchResponse): WorkspaceR
             : undefined,
     })),
     selectedSegment: rankedSegments[0],
+    review: run.node_trace?.find(item => item.node_name === "review_cut")?.cut_review,
     finalAnswer: run.final_answer ?? "已完成本轮素材理解与检索。",
     routeLabel: run.route_sequence?.join(" → ") ?? "multimodal_retrieval",
   };

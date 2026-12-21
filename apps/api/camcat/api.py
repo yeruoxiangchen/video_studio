@@ -140,6 +140,8 @@ class Services:
             ),
             library_retrieval_enabled=settings.library_retrieval_enabled,
             videostudio_mcp_enabled=settings.videostudio_mcp_enabled,
+            review_store=self.object_store,
+            preview_root=Path(settings.runtime_dir) / "cut-previews",
         )
 
 
@@ -1632,6 +1634,8 @@ def _sse(event: str, payload: dict[str, Any], event_id: int | None = None) -> st
 
 
 def _node_message(node: str, state: dict[str, Any]) -> str:
+    if node == "review_cut":
+        return str(state["cut_review"]["summary"])
     if node == "videostudio":
         if state.get("domain_commands"):
             return "videostudio 已完成局部编辑，正在校验时间线"

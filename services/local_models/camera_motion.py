@@ -112,21 +112,47 @@ def background_motion(frames: Any, *, per_frame: bool = False) -> dict[str, Any]
     }
 
 
+def _frame_units(measurement: dict[str, Any]) -> dict[str, Any]:
+    """Present magnitudes in display units. Retain raw ratios in the provider metrics."""
+    width, height = measurement["working_width"], measurement["working_height"]
+    ratio = measurement["scale_change"]
+    complete = measurement["valid_pairs"] == measurement["total_pairs"]
+    return {
+        "working_width": width,
+        "working_height": height,
+        "valid_pairs": measurement["valid_pairs"],
+        "total_pairs": measurement["total_pairs"],
+        "scale_change_pct": round(100 * (ratio - 1), 3) if complete and ratio is not None else None,
+        "steps": [
+            {
+                "center_shift_px": [
+                    round(step["center_dx"] * width, 2),
+                    round(step["center_dy"] * height, 2),
+                ],
+                "scale_change_pct": round(100 * (step["scale"] - 1), 3),
+                "inlier_fraction": step["inlier_fraction"],
+            }
+            for step in measurement["steps"]
+        ],
+    }
+
+
 def with_background_evidence(
     messages: list[dict[str, Any]], measurements: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     output = copy.deepcopy(messages)
     evidence = {
-        "measured_background_motion": measurements,
+        "measured_background_motion": [_frame_units(item) for item in measurements],
         "interpretation": (
             "These measurements come from the actual sampled video frames, excluding the "
-            "central subject. A scale above one means peripheral background features grew; "
-            "below one means they shrank. Consistent shrinking and newly revealed background "
-            "support outward apparent camera motion, not a static camera or push-in. "
-            "Subject approach alone is not camera approach. Image translation is not camera "
-            "translation. Coverage and RANSAC inlier fractions describe reliability; cuts and "
-            "independent moving objects can weaken the estimate. Use the visible video with "
-            "these measurements, and mark unsupported physical camera directions uncertain."
+            "central subject. center_shift_px is the background transform at the image centre "
+            "in working pixels [right, down] per pair. scale_change_pct is percent growth "
+            "(negative for shrinkage), cumulative at top level when all pairs were tracked. "
+            "Check the magnitude and consistency against fixed landmarks. Subpixel fluctuations "
+            "or tiny scale variations alone are insufficient evidence of camera movement. "
+            "A moving subject is compatible with a fixed camera. Consistent shrinkage with "
+            "newly revealed background supports outward apparent motion. Cuts, poor coverage "
+            "and independent motion weaken these estimates. Mark ambiguous directions uncertain."
         ),
     }
     part = {"type": "text", "text": json.dumps(evidence, ensure_ascii=False)}

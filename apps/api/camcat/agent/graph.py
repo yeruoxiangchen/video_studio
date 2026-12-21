@@ -7,6 +7,7 @@ import re
 import time
 from datetime import UTC, datetime
 from functools import partial
+from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
 from uuid import UUID
 
@@ -35,6 +36,7 @@ from camcat.agent.contract import (
     command_proposal_schema,
     refinement_proposal_schema,
 )
+from camcat.agent.cut_review import review_request
 from camcat.agent.errors import AgentInputError, EditPlanRejected
 from camcat.agent.intent import EmptyProjectAction, RequirementIntent
 from camcat.agent.narrative import narrative_ordering_requested
@@ -173,6 +175,7 @@ from camcat.schemas import EditingSessionResponse
 from camcat.services.cutaway import CutawayObservation, choose_illustration, observe_opening
 from camcat.services.generation_prompt import rewrite_ltx_prompt
 from camcat.services.narrative import NativeNarrativePlanner
+from camcat.services.object_store import ObjectStore
 from camcat.services.picture_selection import choose_picture
 from camcat.services.providers import ProviderOutputError, QwenChatClient
 from camcat.services.review_context import ShotObservationContext
@@ -215,6 +218,7 @@ class CamCatState(TypedDict, total=False):
     source_materials: list[dict[str, Any]]
     domain_commands: list[dict[str, Any]]
     simulated_document: dict[str, Any]
+    cut_review: dict[str, Any]
     final_answer: str
     route_sequence: list[str]
     node_trace: list[dict[str, Any]]
@@ -268,6 +272,8 @@ class CamCatGraph:
         video_generation: VideoGenerationService | None = None,
         library_retrieval_enabled: bool = True,
         videostudio_mcp_enabled: bool = False,
+        review_store: ObjectStore | None = None,
+        preview_root: Path | None = None,
     ) -> None:
         self.llm = llm
         self.retrieval = retrieval
@@ -277,6 +283,8 @@ class CamCatGraph:
         self.video_generation = video_generation
         self.library_retrieval_enabled = library_retrieval_enabled
         self.videostudio_mcp_enabled = videostudio_mcp_enabled
+        self.review_store = review_store
+        self.preview_root = preview_root
         graph = StateGraph(CamCatState)
         graph.add_node(
             "understand_requirement", self._traced("understand_requirement", self.understand)
@@ -307,20 +315,29 @@ class CamCatGraph:
             {"apply_local": "validate_project", "new_take": "generate_video"},
         )
         graph.add_node("persistence", self._traced("persistence", self.persist))
+        graph.add_node("review_cut", self._traced("review_cut", self.review_cut))
+        graph.add_edge("review_cut", "persistence")
         if videostudio_mcp_enabled:
             from videostudio.live import eligible
+
+            def start_edit(state: CamCatState) -> str:
+                if (
+                    state.get("mode") != "edit"
+                    or not state.get("current_document")
+                    or state.get("query_image_base64")
+                    or state.get("defer_render")
+                ):
+                    return "general"
+                instruction = state.get("query_text", "")
+                if review_request(instruction):
+                    return "cut"
+                return "tools" if eligible(instruction) else "general"
 
             graph.add_node("videostudio", self._traced("videostudio", self.studio_edit))
             graph.add_conditional_edges(
                 START,
-                lambda state: "tools" if (
-                    state.get("mode") == "edit"
-                    and state.get("current_document")
-                    and not state.get("query_image_base64")
-                    and not state.get("defer_render")
-                    and eligible(state.get("query_text", ""))
-                ) else "general",
-                {"tools": "videostudio", "general": "understand_requirement"},
+                start_edit,
+                {"tools": "videostudio", "general": "understand_requirement", "cut": "review_cut"},
             )
             graph.add_conditional_edges(
                 "videostudio",
@@ -356,14 +373,21 @@ class CamCatGraph:
         graph.add_edge("generate_subtitles", "validate_project")
         graph.add_conditional_edges(
             "validate_project",
-            lambda state: "review" if self._visual_requirement(state) else "save",
-            {"review": "review_visual_edit", "save": "persistence"},
+            lambda state: (
+                "review" if self._visual_requirement(state) else self._delivery_route(state)
+            ),
+            {"review": "review_visual_edit", "accept": "persistence", "cut": "review_cut"},
         )
         graph.add_conditional_edges(
             "review_visual_edit",
-            self._route_after_review,
+            lambda state: (
+                self._delivery_route(state)
+                if (route := self._route_after_review(state)) == "accept"
+                else route
+            ),
             {
                 "accept": "persistence",
+                "cut": "review_cut",
                 "repair_generated": "repair_generated_shot",
                 "revise": "revise_visual_edit",
                 "next_cutaway": "select_cutaway_material",
@@ -412,9 +436,9 @@ class CamCatGraph:
         commands = [*seed, *edits]
         updated = reduce_commands(project, commands).project
         return {
-            "intent": RequirementIntent(
-                search_query="", operation_scope="structural"
-            ).model_dump(mode="json"),
+            "intent": RequirementIntent(search_query="", operation_scope="structural").model_dump(
+                mode="json"
+            ),
             "route_sequence": ["videostudio"],
             "domain_commands": [c.model_dump(mode="json") for c in commands],
             "simulated_document": updated.model_dump(mode="json", by_alias=True),
@@ -696,7 +720,9 @@ class CamCatGraph:
         if (result.get("timeline_edit") or {}).get("pool") == "uploads":
             result["external_material_ratio_limit"] = 0.0
         result["delivery_constraints"] = delivery_constraints(
-            state.get("query_text", ""), result.get("delivery_constraints")
+            state.get("query_text", ""),
+            result.get("delivery_constraints"),
+            standalone_generation=empty_project and bool(result.get("standalone_video_requested")),
         ).model_dump()
         return {
             "intent": result,
@@ -1185,7 +1211,8 @@ class CamCatGraph:
         scope = json.dumps([state["session_id"], state["base_version"], instruction, attempt])
         first_us = duration_us
         ltx_direct = isinstance(action, GenerateVideo) and self.video_generation.model in {
-            "ltxv13b", "ltx23_22b"
+            "ltxv13b",
+            "ltx23_22b",
         }
         grounded = ltx_direct and self.video_generation.prompt_strategy == "grounded"
         generate = self.video_generation.generate
@@ -1226,8 +1253,11 @@ class CamCatGraph:
                 )
                 if followup:
                     followup_prompt = rewrite_ltx_prompt(
-                        self.llm, followup_prompt, model=self.video_generation.model,
-                        duration_us=duration_us - first_us, continuation=True,
+                        self.llm,
+                        followup_prompt,
+                        model=self.video_generation.model,
+                        duration_us=duration_us - first_us,
+                        continuation=True,
                     )
             keep_negative = (
                 not grounded or VIDEO_PROFILES[self.video_generation.model].supports_negative_prompt
@@ -2846,6 +2876,64 @@ class CamCatGraph:
             **({"cutaway_stock_id": action.source_id} if state.get("cutaway_evidence") else {}),
         }
 
+    @staticmethod
+    def will_export(state: CamCatState) -> bool:
+        requested = requests_export(state.get("query_text", ""))
+        if state.get("defer_render") or state.get("intent", {}).get("preview_only"):
+            return False
+        if state.get("planning_recovery") == "timeline_edit" and not state.get("domain_commands"):
+            return False
+        return requested is True or (
+            requested is None and bool(state.get("generated_video_source"))
+        )
+
+    def _delivery_route(self, state: CamCatState) -> str:
+        return "cut" if self.videostudio_mcp_enabled and self.will_export(state) else "accept"
+
+    def review_cut(self, state: CamCatState) -> dict[str, Any]:
+        from videostudio.review import review_cut
+
+        if self.review_store is None or self.preview_root is None:
+            raise AgentInputError("成片复检需要配置素材存储和预览目录。", code="review_storage")
+        request = review_request(state.get("query_text", ""))
+        project = EditingProjectV2.model_validate(
+            state.get("simulated_document") or state["current_document"]
+        )
+        snapshot = EditingSessionResponse(
+            editing_session_id=UUID(state["session_id"]),
+            state_version=state["base_version"],
+            state=project,
+            updated_at=datetime.now(UTC),
+        )
+        corrections, report = review_cut(
+            snapshot,
+            root=self.preview_root,
+            store=self.review_store,
+            reviewer=self.visual_reviewer,
+            target=request.target if request else self._visual_requirement(state),
+            repair=bool(request and request.repair),
+        )
+        draft = reduce_commands(project, corrections).project if corrections else project
+        updates: CamCatState = {
+            "intent": state.get("intent")
+            or RequirementIntent(search_query="", operation_scope="structural").model_dump(
+                mode="json"
+            ),
+            "domain_commands": [
+                *state.get("domain_commands", []),
+                *(c.model_dump(mode="json") for c in corrections),
+            ],
+            "simulated_document": draft.model_dump(mode="json", by_alias=True),
+            "route_sequence": [*state.get("route_sequence", []), "review_cut"],
+            "cut_review": {**report.model_dump(mode="json"), "summary": report.summary()},
+            "final_answer": (state.get("final_answer", "") + " " + report.summary()).strip(),
+        }
+        if corrections:
+            validated = self.validate_project({**state, **updates})
+            updates["domain_commands"] = validated["domain_commands"]
+            updates["simulated_document"] = validated["simulated_document"]
+        return dict(updates)
+
     def persist(self, state: CamCatState) -> dict[str, Any]:
         if state.get("mode") != "edit":
             return {}
@@ -2853,14 +2941,8 @@ class CamCatGraph:
         unchanged = state.get("planning_recovery") == "timeline_edit" and not state.get(
             "domain_commands"
         )
-        export_requested = requests_export(state.get("query_text", ""))
-        if state.get("generated_video_source") or unchanged or export_requested:
-            export = not (
-                unchanged
-                or export_requested is False
-                or state.get("defer_render")
-                or state["intent"].get("preview_only")
-            )
+        export = self.will_export(state)
+        if state.get("generated_video_source") or unchanged or export or state.get("cut_review"):
             deliver = self.persistence.deliver
             if export and self.videostudio_mcp_enabled:
                 from videostudio.delivery import render_video
@@ -3005,6 +3087,11 @@ class CamCatGraph:
                                 "duration_ms": round((time.perf_counter() - started) * 1000, 2),
                                 "provider_calls": calls,
                                 **({"mcp_calls": tools} if tools else {}),
+                                **(
+                                    {"cut_review": result["cut_review"]}
+                                    if "cut_review" in result
+                                    else {}
+                                ),
                                 **(
                                     {"editing_context": result["editing_context_usage"]}
                                     if "editing_context_usage" in result
