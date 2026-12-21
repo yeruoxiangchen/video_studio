@@ -52,6 +52,7 @@ import {
   type SourceUploadResponse,
   type UploadedVideoResponse,
   type WorkspaceTraceRow,
+  traceLabel,
 } from "./src/camcatApi";
 import type { AudioTrack, TextTrack, VideoTrack } from "./src/generated/api";
 import LocalizationPanel from "./src/LocalizationPanel";
@@ -437,11 +438,12 @@ function useWorkspaceController({
         onAgentEvent: (event) => {
           setProgressLabel(event.message);
           if (event.node) {
+            const name = traceLabel(event.node, event.mcp_calls);
             setLiveTraceRows((previous) => [
-              ...previous.filter((item) => item.name !== event.node),
+              ...previous.filter((item) => item.name !== event.node && item.name !== name),
               {
                 time: "now",
-                name: event.node!,
+                name,
                 status: event.status === "failed" ? "failed" : event.status === "completed" ? "done" : "running",
                 elapsed: event.duration_ms ? `${Math.round(event.duration_ms)}ms` : undefined,
               },

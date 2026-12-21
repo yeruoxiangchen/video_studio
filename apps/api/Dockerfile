@@ -42,6 +42,7 @@ RUN if [ "$CAMCAT_INSTALL_TTS" = "true" ]; then \
     fi
 RUN pip install --no-deps --timeout 120 --retries 2 -r requirements.planning.txt
 RUN pip install --no-deps --timeout 120 --retries 2 -r requirements.presentation.txt
+RUN pip install -c requirements.studio.txt --timeout 120 --retries 2 "mcp==1.30.0"
 COPY apps/api ./apps/api
 COPY tests ./tests
 COPY scripts ./scripts

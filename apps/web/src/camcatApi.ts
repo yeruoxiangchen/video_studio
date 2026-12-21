@@ -64,6 +64,7 @@ export type SourceUploadResponse = Omit<SourceUploadDto, "media"> & {
 
 export type AgentProgressEvent = {
   event: string;
+  mcp_calls?: NodeTraceItem["mcp_calls"];
   graph_run_id?: string;
   node?: string;
   status?: string;
@@ -97,6 +98,7 @@ export type RankedSegment = {
 
 export type NodeTraceItem = {
   node_name?: string;
+  mcp_calls?: { tool: string; status: string; duration_ms: number }[];
   name?: string;
   status?: string;
   duration_ms?: number;
@@ -684,6 +686,10 @@ export async function* parseServerSentEvents(
   }
 }
 
+export function traceLabel(node: string, calls?: NodeTraceItem["mcp_calls"]) {
+  return calls?.length ? `videostudio · ${calls.map(call => call.tool).join(" → ")}` : node;
+}
+
 export function mapAgenticRunToWorkspace(run: AgenticSearchResponse): WorkspaceRunView {
   const rankedSegments = run.ranked_segments ?? [];
   return {
@@ -703,7 +709,7 @@ export function mapAgenticRunToWorkspace(run: AgenticSearchResponse): WorkspaceR
     })),
     trace: (run.node_trace ?? []).map((item, index) => ({
       time: index === 0 ? "now" : `+${index}`,
-      name: item.node_name ?? item.name ?? `node_${index + 1}`,
+      name: traceLabel(item.node_name ?? item.name ?? `node_${index + 1}`, item.mcp_calls),
       status: item.status === "failed" ? "failed" : item.status === "running" ? "running" : "done",
       elapsed:
         typeof item.duration_ms === "number"

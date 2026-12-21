@@ -5,7 +5,10 @@ import logging
 import math
 import re
 import time
+from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Literal, TypedDict, cast
+from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import TypeAdapter, ValidationError
@@ -64,7 +67,7 @@ from camcat.agent.sequence_evidence import (
 )
 from camcat.agent.shot_repair import ExistingShotRequest, RepairDecision
 from camcat.agent.storyboard import select_storyboard, storyboard_slots
-from camcat.agent.trace import attach_failure_trace
+from camcat.agent.trace import attach_failure_trace, capture_tools
 from camcat.agent.video_generation import (
     CAMERA_TOOL_INSTRUCTIONS,
     FIXED_ORBIT_SYSTEM,
@@ -164,7 +167,9 @@ from camcat.editing.requirements import (
 )
 from camcat.editing.spoken_edges import quoted_edge_trim, spoken_edge_commands
 from camcat.editing.text import instruction_clauses, negated_prefix
+from camcat.localization.source_draft import source_video_commands
 from camcat.retrieval.service import RankedMaterial, RetrievalService
+from camcat.schemas import EditingSessionResponse
 from camcat.services.cutaway import CutawayObservation, choose_illustration, observe_opening
 from camcat.services.generation_prompt import rewrite_ltx_prompt
 from camcat.services.narrative import NativeNarrativePlanner
@@ -262,6 +267,7 @@ class CamCatGraph:
         visual_reviewer: VisualEditReviewer | None = None,
         video_generation: VideoGenerationService | None = None,
         library_retrieval_enabled: bool = True,
+        videostudio_mcp_enabled: bool = False,
     ) -> None:
         self.llm = llm
         self.retrieval = retrieval
@@ -270,6 +276,7 @@ class CamCatGraph:
         self.visual_reviewer = visual_reviewer
         self.video_generation = video_generation
         self.library_retrieval_enabled = library_retrieval_enabled
+        self.videostudio_mcp_enabled = videostudio_mcp_enabled
         graph = StateGraph(CamCatState)
         graph.add_node(
             "understand_requirement", self._traced("understand_requirement", self.understand)
@@ -300,7 +307,28 @@ class CamCatGraph:
             {"apply_local": "validate_project", "new_take": "generate_video"},
         )
         graph.add_node("persistence", self._traced("persistence", self.persist))
-        graph.add_edge(START, "understand_requirement")
+        if videostudio_mcp_enabled:
+            from videostudio.live import eligible
+
+            graph.add_node("videostudio", self._traced("videostudio", self.studio_edit))
+            graph.add_conditional_edges(
+                START,
+                lambda state: "tools" if (
+                    state.get("mode") == "edit"
+                    and state.get("current_document")
+                    and not state.get("query_image_base64")
+                    and not state.get("defer_render")
+                    and eligible(state.get("query_text", ""))
+                ) else "general",
+                {"tools": "videostudio", "general": "understand_requirement"},
+            )
+            graph.add_conditional_edges(
+                "videostudio",
+                lambda state: "validate" if state.get("domain_commands") else "general",
+                {"validate": "validate_project", "general": "understand_requirement"},
+            )
+        else:
+            graph.add_edge(START, "understand_requirement")
         graph.add_edge("understand_requirement", "plan_query")
         graph.add_edge("plan_query", "retrieve_material")
         graph.add_node(
@@ -362,6 +390,35 @@ class CamCatGraph:
             "route_sequence": [],
             "node_trace": [],
             "explicit_filters": state.get("explicit_filters", {}),
+        }
+
+    def studio_edit(self, state: CamCatState) -> dict[str, Any]:
+        from videostudio.live import execute_edits
+
+        project = EditingProjectV2.model_validate(state["current_document"])
+        seed = source_video_commands(project)
+        draft = reduce_commands(project, seed).project if seed else project
+        if not primary_segments(draft):
+            return {}
+        snapshot = EditingSessionResponse(
+            editing_session_id=UUID(state["session_id"]),
+            state_version=state["base_version"],
+            state=draft,
+            updated_at=datetime.now(UTC),
+        )
+        edits = execute_edits(snapshot, instruction=state["query_text"], llm=self.llm)
+        if not edits:
+            return {}
+        commands = [*seed, *edits]
+        updated = reduce_commands(project, commands).project
+        return {
+            "intent": RequirementIntent(
+                search_query="", operation_scope="structural"
+            ).model_dump(mode="json"),
+            "route_sequence": ["videostudio"],
+            "domain_commands": [c.model_dump(mode="json") for c in commands],
+            "simulated_document": updated.model_dump(mode="json", by_alias=True),
+            "final_answer": "已按指定镜头和时间范围更新剪辑。",
         }
 
     def understand(self, state: CamCatState) -> dict[str, Any]:
@@ -1131,8 +1188,15 @@ class CamCatGraph:
             "ltxv13b", "ltx23_22b"
         }
         grounded = ltx_direct and self.video_generation.prompt_strategy == "grounded"
+        generate = self.video_generation.generate
+        orbit = self.video_generation.orbit_illustration
+        if self.videostudio_mcp_enabled:
+            from videostudio.delivery import generate_source
+
+            generate = partial(generate_source, generate, base_version=state["base_version"])
+            orbit = partial(generate_source, orbit, base_version=state["base_version"])
         if isinstance(action, RenderOrbit):
-            source = self.video_generation.orbit_illustration(
+            source = orbit(
                 session_id=state["session_id"],
                 scope=scope,
                 motion=action.motion,
@@ -1168,7 +1232,7 @@ class CamCatGraph:
             keep_negative = (
                 not grounded or VIDEO_PROFILES[self.video_generation.model].supports_negative_prompt
             )
-            source = self.video_generation.generate(
+            source = generate(
                 session_id=state["session_id"],
                 scope=scope,
                 prompt=prompt,
@@ -1186,7 +1250,7 @@ class CamCatGraph:
                 source.metadata["motion_guide_choice"] = reference_reason
             if isinstance(action, GenerateCameraVideo) and (action.finish_with_ltx or finish_depth):
                 preview = self.video_generation.camera_guide(source)
-                source = self.video_generation.generate(
+                source = generate(
                     session_id=state["session_id"],
                     scope=scope + ("/camera-depth" if finish_depth else "/ltx"),
                     prompt=action.prompt,
@@ -1199,7 +1263,7 @@ class CamCatGraph:
                     guide=preview if action.finish_with_ltx else None,
                 )
             continued = (
-                self.video_generation.generate(
+                generate(
                     session_id=state["session_id"],
                     scope=scope + "/continuation",
                     prompt=followup_prompt,
@@ -2791,7 +2855,18 @@ class CamCatGraph:
         )
         export_requested = requests_export(state.get("query_text", ""))
         if state.get("generated_video_source") or unchanged or export_requested:
-            version, document, job = self.persistence.deliver(
+            export = not (
+                unchanged
+                or export_requested is False
+                or state.get("defer_render")
+                or state["intent"].get("preview_only")
+            )
+            deliver = self.persistence.deliver
+            if export and self.videostudio_mcp_enabled:
+                from videostudio.delivery import render_video
+
+                deliver = partial(render_video, deliver)
+            version, document, job = deliver(
                 session_id=state["session_id"],
                 owner_id=state["owner_id"],
                 base_version=state["base_version"],
@@ -2800,12 +2875,7 @@ class CamCatGraph:
                     state["domain_commands"]
                 ),
                 reason=state.get("persistence_reason") or state["query_text"],
-                export=not (
-                    unchanged
-                    or export_requested is False
-                    or state.get("defer_render")
-                    or state["intent"].get("preview_only")
-                ),
+                export=export,
             )
             return {
                 "persisted_version": version,
@@ -2922,7 +2992,7 @@ class CamCatGraph:
     def _traced(name: str, function: Any) -> Any:
         def wrapped(state: CamCatState) -> dict[str, Any]:
             started = time.perf_counter()
-            with capture_provider_calls() as calls:
+            with capture_provider_calls() as calls, capture_tools() as tools:
                 try:
                     result = function(state)
                     return {
@@ -2934,6 +3004,7 @@ class CamCatGraph:
                                 "status": "completed",
                                 "duration_ms": round((time.perf_counter() - started) * 1000, 2),
                                 "provider_calls": calls,
+                                **({"mcp_calls": tools} if tools else {}),
                                 **(
                                     {"editing_context": result["editing_context_usage"]}
                                     if "editing_context_usage" in result
@@ -2955,6 +3026,7 @@ class CamCatGraph:
                             "status": "failed",
                             "duration_ms": round((time.perf_counter() - started) * 1000, 2),
                             "provider_calls": calls,
+                            **({"mcp_calls": tools} if tools else {}),
                         },
                     ]
                     attach_failure_trace(error, trace)

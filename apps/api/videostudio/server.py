@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from camcat.agent.visual_edit import primary_segments
+from camcat.domain.commands import DomainEditCommand
 from camcat.resolve.context import ResolveError
 from camcat.resolve.stage import local_media
 from camcat.schemas import EditingSessionResponse
@@ -87,6 +88,56 @@ def search(session: EditingSessionResponse, query: str, limit: int) -> dict[str,
     return {"base_version": session.state_version, "clips": rows}
 
 
+class TimelineEditor(Protocol):
+    def current(self, version: int | None = None) -> EditingSessionResponse: ...
+
+    def commit(
+        self, session: EditingSessionResponse, action: str, commands: list[DomainEditCommand]
+    ) -> EditReceipt: ...
+
+
+def register_edit_tools(server: FastMCP, draft: TimelineEditor) -> None:
+    """Use identical edit contracts for the CLI and the authenticated graph session."""
+
+    @server.tool(annotations=WRITE)
+    def cut_clip(base_version: int, shot: int, start_s: float, end_s: float) -> EditReceipt:
+        """Keep [start_s,end_s) within this shot. Later shots move up; subtitle times stay."""
+        with tool_errors():
+            session = draft.current(base_version)
+            return draft.commit(session, "cut_clip", [edit.trim(session, shot, start_s, end_s)])
+
+    @server.tool(annotations=WRITE)
+    def replace_clip(
+        base_version: int, shot: int, source_id: str, source_start_s: float = 0
+    ) -> EditReceipt:
+        """Replace from a local source time, keeping duration and speed."""
+        with tool_errors():
+            session = draft.current(base_version)
+            return draft.commit(
+                session,
+                "replace_clip",
+                [edit.replace(session, shot, source_id, source_start_s)],
+            )
+
+    @server.tool(annotations=WRITE)
+    def add_transition(base_version: int, after_shot: int, duration_s: float) -> EditReceipt:
+        """Dissolve into the next shot. Both sources need spare frames around the cut."""
+        with tool_errors():
+            session = draft.current(base_version)
+            return draft.commit(
+                session, "add_transition", [edit.transition(session, after_shot, duration_s)]
+            )
+
+    @server.tool(annotations=WRITE)
+    def add_subtitle(base_version: int, text: str, start_s: float, end_s: float) -> EditReceipt:
+        """Insert a subtitle in a free timeline interval measured in absolute seconds."""
+        with tool_errors():
+            session = draft.current(base_version)
+            return draft.commit(
+                session, "add_subtitle", edit.subtitle(session, text, start_s, end_s)
+            )
+
+
 def build_server(
     session_file: Path,
     root: Path,
@@ -151,44 +202,7 @@ def build_server(
             return search(session, query, limit)
 
     if workspace is not None:
-
-        @server.tool(annotations=WRITE)
-        def cut_clip(base_version: int, shot: int, start_s: float, end_s: float) -> EditReceipt:
-            """Keep [start_s,end_s) within this shot. Later shots move up; subtitle times stay."""
-            with tool_errors():
-                session = draft.current(base_version)
-                return draft.commit(session, "cut_clip", [edit.trim(session, shot, start_s, end_s)])
-
-        @server.tool(annotations=WRITE)
-        def replace_clip(
-            base_version: int, shot: int, source_id: str, source_start_s: float = 0
-        ) -> EditReceipt:
-            """Replace from a local source time, keeping duration and speed."""
-            with tool_errors():
-                session = draft.current(base_version)
-                return draft.commit(
-                    session,
-                    "replace_clip",
-                    [edit.replace(session, shot, source_id, source_start_s)],
-                )
-
-        @server.tool(annotations=WRITE)
-        def add_transition(base_version: int, after_shot: int, duration_s: float) -> EditReceipt:
-            """Dissolve into the next shot. Both sources need spare frames around the cut."""
-            with tool_errors():
-                session = draft.current(base_version)
-                return draft.commit(
-                    session, "add_transition", [edit.transition(session, after_shot, duration_s)]
-                )
-
-        @server.tool(annotations=WRITE)
-        def add_subtitle(base_version: int, text: str, start_s: float, end_s: float) -> EditReceipt:
-            """Insert a subtitle in a free timeline interval measured in absolute seconds."""
-            with tool_errors():
-                session = draft.current(base_version)
-                return draft.commit(
-                    session, "add_subtitle", edit.subtitle(session, text, start_s, end_s)
-                )
+        register_edit_tools(server, draft)
 
     if output_dir is not None:
 

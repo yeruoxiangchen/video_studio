@@ -139,6 +139,7 @@ class Services:
                 else None
             ),
             library_retrieval_enabled=settings.library_retrieval_enabled,
+            videostudio_mcp_enabled=settings.videostudio_mcp_enabled,
         )
 
 
@@ -1507,6 +1508,7 @@ def stream_editing_agent(
                             "node": item.get("node_name"),
                             "status": item.get("status"),
                             "duration_ms": item.get("duration_ms"),
+                            "mcp_calls": item.get("mcp_calls", []),
                             "message": _node_message(str(item.get("node_name", "")), state),
                         },
                         event_id=emitted_nodes + 1,
@@ -1630,6 +1632,10 @@ def _sse(event: str, payload: dict[str, Any], event_id: int | None = None) -> st
 
 
 def _node_message(node: str, state: dict[str, Any]) -> str:
+    if node == "videostudio":
+        if state.get("domain_commands"):
+            return "videostudio 已完成局部编辑，正在校验时间线"
+        return "正在按完整需求规划剪辑"
     if state.get("spoken_edges") and node in {"plan_query", "retrieve_material"}:
         return {
             "plan_query": "按当前版本定位片头片尾台词",

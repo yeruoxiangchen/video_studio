@@ -11,11 +11,8 @@ from camcat.editing.cutaway import DIALOGUE_CAPTIONS
 from camcat.localization.plans import TEXT_TRACK
 
 
-def source_draft_commands(
-    project: EditingProjectV2, *, fit_dubbing: bool = False
-) -> list[DomainEditCommand]:
-    if any(isinstance(t, TextTrack) and t.segments for t in project.timeline.tracks):
-        return []
+def source_video_commands(project: EditingProjectV2) -> list[DomainEditCommand]:
+    """Arrange measured uploads in source order when no video has been placed yet."""
     commands: list[DomainEditCommand] = []
     if not any(isinstance(t, VideoTrack) and t.segments for t in project.timeline.tracks):
         media = {str(m.get("media_id")): m for m in project.metadata.get("source_media", [])}
@@ -45,6 +42,15 @@ def source_draft_commands(
                     track=VideoTrack(track_id="localization-originals", name="原片", segments=clips)
                 )
             )
+    return commands
+
+
+def source_draft_commands(
+    project: EditingProjectV2, *, fit_dubbing: bool = False
+) -> list[DomainEditCommand]:
+    if any(isinstance(t, TextTrack) and t.segments for t in project.timeline.tracks):
+        return []
+    commands = source_video_commands(project)
     draft = reduce_commands(project, commands).project if commands else project
     # Event-context windows overlap the primary segmentation and are retrieval evidence.
     # Preserve that evidence in project metadata while using primary windows for captions.
