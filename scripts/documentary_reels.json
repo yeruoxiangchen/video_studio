@@ -1,0 +1,184 @@
+[
+  {
+    "id": "water",
+    "title": "黄石的水",
+    "source": "https://www.nps.gov/media/video/view.htm?id=D516D722-2D52-463D-AEBF-2E325F86ACBA",
+    "credit": "NPS / Steven M. Bumgardner",
+    "audio_range_s": [
+      34.75,
+      88.65
+    ],
+    "brief": "Edit a contemplative English landscape film. Move from hot springs to quiet rivers, then powerful rapids and Yellowstone Lake. Give the water room and use brief, readable titles. Let sweeping scenes breathe.",
+    "width": 1280,
+    "height": 720,
+    "license": "Public domain. See NPS Copyright and Usage Info on the source page."
+  },
+  {
+    "id": "bison",
+    "title": "野牛过冬",
+    "source": "https://www.nps.gov/media/video/view.htm?id=7F12BC3D-6C5F-4E09-978D-8AFFDE32B382",
+    "credit": "NPS / Steven M. Bumgardner",
+    "audio_range_s": [
+      12.35,
+      118.25
+    ],
+    "brief": "Cut an observational wildlife documentary in English. Follow the speakers closely. Show wild bison moving in herds, then contrast their size with survival in the winter. Favor full screen wide shots and details, with short readable captions.",
+    "width": 1280,
+    "height": 720,
+    "license": "Public domain. See NPS Copyright and Usage Info on the source page."
+  },
+  {
+    "id": "geysers",
+    "title": "间歇泉的故事",
+    "source": "https://www.nps.gov/media/video/view.htm?id=B97155C8-7827-4F11-BD39-64C673D63C16",
+    "credit": "NPS / Steven M. Bumgardner",
+    "audio_range_s": [
+      30.65,
+      156.55
+    ],
+    "brief": "Tell an energetic story in English about the first national park and its geysers. Start with a sense of place. Build from steam and bubbling pools to eruptions. Cut with motion and speech. Short headlines.",
+    "width": 1280,
+    "height": 720,
+    "license": "Public domain. See NPS Copyright and Usage Info on the source page."
+  },
+  {
+    "id": "range",
+    "title": "北部的冬季栖息地",
+    "source": "https://www.nps.gov/media/video/view.htm?id=17806168-1DD8-B71B-0BE946127DB84B95",
+    "credit": "NPS / Steven M. Bumgardner",
+    "audio_range_s": [
+      30.8,
+      106.8
+    ],
+    "brief": "Create a vertical English nature story on wildlife interactions. Establish the habitat, show the elk and predators named by the speakers and the winter range. Protect the animals and people from cropping. Short headlines.",
+    "width": 720,
+    "height": 1280,
+    "license": "Public domain. See NPS Copyright and Usage Info on the source page."
+  },
+  {
+    "id": "cooking",
+    "title": "从食材到成品",
+    "source": "https://www.nps.gov/media/video/view.htm?id=0f31ebf0-5fc7-4f7e-a8d1-302244fbd7dc",
+    "credit": "NPS / LIHO",
+    "audio_range_s": [
+      174.7,
+      249.6
+    ],
+    "brief": "Make an English cooking tutorial with clear steps in chronological order. Introduce the ingredients and utensils. Show the hands preparing summer squash, cutting it, cooking and straining, mashing and then serving. Match each action to its narration. Keep the hands and objects visible. Use brief readable headings and keep the finished dish for the reveal.",
+    "width": 1280,
+    "height": 720,
+    "steps": [
+      {
+        "label": "展示食材",
+        "source": [
+          182,
+          186
+        ],
+        "voice": [
+          6.26,
+          11.8
+        ]
+      },
+      {
+        "label": "展示厨具",
+        "source": [
+          187,
+          192.5
+        ],
+        "voice": [
+          12.14,
+          17.91
+        ]
+      },
+      {
+        "label": "去籽切块",
+        "source": [
+          193.8,
+          198.4
+        ],
+        "voice": [
+          18.74,
+          24.05
+        ]
+      },
+      {
+        "label": "倒入锅中",
+        "source": [
+          198.8,
+          202.6
+        ],
+        "voice": [
+          24.88,
+          30.15
+        ]
+      },
+      {
+        "label": "煮沸",
+        "source": [
+          204.8,
+          210
+        ],
+        "voice": [
+          30.15,
+          35.02
+        ]
+      },
+      {
+        "label": "沥水",
+        "source": [
+          211.5,
+          214.5
+        ],
+        "voice": [
+          35.32,
+          38.89
+        ]
+      },
+      {
+        "label": "倒回锅中",
+        "source": [
+          215,
+          218.5
+        ],
+        "voice": [
+          40.7,
+          44.8
+        ]
+      },
+      {
+        "label": "调味压泥",
+        "source": [
+          220.8,
+          226.5
+        ],
+        "voice": [
+          44.8,
+          52.31
+        ]
+      },
+      {
+        "label": "展示成品",
+        "source": [
+          232.6,
+          237.4
+        ],
+        "voice": [
+          56.81,
+          61.92
+        ]
+      },
+      {
+        "label": "餐桌试吃",
+        "source": [
+          243,
+          249.6
+        ],
+        "voice": [
+          68.22,
+          74.62
+        ]
+      }
+    ],
+    "license": "Public domain. See NPS Copyright and Usage Info on the source page."
+  }
+]

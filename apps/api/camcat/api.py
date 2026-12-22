@@ -443,6 +443,7 @@ def create_narrated_reel(
     duration: float | None = Form(None, ge=1, le=180),
     vertical: bool = Form(True),
     fps: int = Form(30),
+    versions: int = Form(3, ge=1, le=3),
 ) -> JobResponse:
     from tempfile import TemporaryDirectory
 
@@ -485,6 +486,7 @@ def create_narrated_reel(
                     height=1920 if vertical else 1080,
                     duration=duration,
                     fps=fps,
+                    versions=versions,
                 )
             )
             _enforce_owner_quota(db, owner_id, size)

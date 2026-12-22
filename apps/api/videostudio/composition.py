@@ -38,7 +38,7 @@ class Layer(Span):
     playback_rate: FiniteFloat = Field(default=1, ge=0.1, le=4)
     rect: Rect = (0, 0, 1, 1)
     to_rect: Rect | None = None
-    fit: Literal["contain", "cover"] = "cover"
+    fit: Literal["contain", "cover", "ambient"] = "cover"
     angle: FiniteFloat = 0
     to_angle: FiniteFloat | None = None
     opacity: FiniteFloat = Field(default=1, ge=0, le=1)
@@ -61,11 +61,9 @@ class Layer(Span):
         if bool(self.source) != (self.kind in ("picture", "graphic")):
             raise ValueError("图片、视频和预渲染图层必须提供文件。")
         if self.playback_rate != 1 and (
-            not self.source
-            or Path(self.source).suffix.lower() not in {".mp4", ".webm", ".mov"}
-            or self.offset
+            not self.source or Path(self.source).suffix.lower() not in {".mp4", ".webm", ".mov"}
         ):
-            raise ValueError("变速画面只支持从片头开始的视频。")
+            raise ValueError("变速画面只支持视频。")
         if self.kind == "text" and not self.text.strip():
             raise ValueError("字幕不能为空。")
         if self.font and self.kind != "text":
@@ -83,6 +81,8 @@ class Layer(Span):
 
     def layout(self, fps: int) -> dict[str, Any]:
         layout: dict[str, Any] = dict(fit=self.fit, rect=list(self.rect), opacity=self.opacity)
+        if self.fit == "ambient":
+            layout.update(fit="contain", backdrop="blurred")
         if self.to_rect or self.to_angle is not None or self.angle:
             layout["keyframes"] = [
                 dict(t=self.start / fps, rect=list(self.rect), rotation_deg=self.angle),

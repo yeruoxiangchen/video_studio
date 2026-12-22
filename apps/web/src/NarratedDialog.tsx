@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Download, Loader2, X } from "lucide-react";
 import { type createCamCatApiClient, type JobResponse, userFacingErrorMessage } from "./camcatApi";
-import { reelRequest, stageName } from "./narrated";
+import { decisionText, reelRequest, stageName } from "./narrated";
 
 type Props = {
   api: ReturnType<typeof createCamCatApiClient>;
@@ -85,6 +85,11 @@ export function NarratedDialog({ api, storageKey, onClose }: Props) {
           <label>画幅<select className={input} name="vertical"><option value="true">竖屏 9∶16</option><option value="false">横屏 16∶9</option></select></label>
           <label>时长（秒）<input type="number" className={input} name="duration" min="1" max="180" step="0.1" placeholder="跟随旁白"/></label>
         </div>
+        <label>剪辑方案<select className={input} name="versions" defaultValue="3">
+          <option value="3">最多 3 版 · 比较分镜、连贯性和声音重音</option>
+          <option value="2">最多 2 版 · 比较不同剪法</option>
+          <option value="1">1 版 · 直接审片</option>
+        </select></label>
         <p>素材与交付文件临时保存 4 小时。请保留原始素材，下载工程以便重剪。</p>
         <button type="submit" disabled={posting} className="rounded-xl bg-white p-3 font-semibold text-black disabled:opacity-50">{posting ? "上传中…" : "开始编排"}</button>
       </form>}
@@ -97,7 +102,8 @@ export function NarratedDialog({ api, storageKey, onClose }: Props) {
       {problem && <p role="alert" className="mt-3 text-red-300">{problem}</p>}
       {output?.output_url && <div className="grid gap-4">
         <video controls playsInline className="mx-auto max-h-[53dvh] w-full rounded-xl bg-black" src={output.output_url}/>
-        <div>{String(output.shot_count)} 个镜头 · {Number(output.duration_seconds).toFixed(1)} 秒 · {output.revised ? "已局部返修" : "审片后保留初版"}</div>
+        <div>{String(output.shot_count)} 段旁白 · {Number(output.duration_seconds).toFixed(1)} 秒 · {output.revised ? "已局部返修" : "已审片"}</div>
+        {decisionText(output) && <p>{decisionText(output)}</p>}
         <div className="flex flex-wrap gap-2">
           <a className={action} href={output.download_url}><Download size={15}/>下载成片</a>
           {typeof output.project_url === "string" && <a className={action} href={output.project_url}>下载工程</a>}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -11,11 +12,13 @@ from typing import Any, Literal, Self
 
 from camcat.config import Settings
 from camcat.domain.project import StrictModel
+from camcat.editing.text import instruction_clauses, negated_prefix
 from camcat.rendering.fingerprint import probe_json
 from camcat.services.providers import QwenAsrClient, QwenVisualAnalysisClient
 from pydantic import Field, FiniteFloat, model_validator
 
 from videostudio.composition import _relative
+from videostudio.reel_scan import Profile, Window, preview_profile, scan
 
 PREVIEW_SECONDS = 5
 VIDEO = {".mov", ".mp4", ".webm"}
@@ -36,6 +39,7 @@ class Reel(StrictModel):
     width: int = Field(default=1080, ge=320, le=1920, multiple_of=2)
     height: int = Field(default=1920, ge=320, le=1920, multiple_of=2)
     fps: Literal[24, 25, 30, 60] = 30
+    versions: Literal[1, 2, 3] = 3
 
     @model_validator(mode="after")
     def validate_input(self) -> Self:
@@ -65,6 +69,29 @@ class Reel(StrictModel):
                 if Path(model).suffix.lower() != ".glb":
                     raise ValueError("预渲染模型须为 GLB 文件。")
         return self
+
+
+def ordered_steps(r: Reel) -> bool:
+    """A single source with an explicit request to preserve the order of events."""
+    if len(r.pictures) != 1 or Path(r.pictures[0]).suffix.lower() not in VIDEO:
+        return False
+    ordered = False
+    for clause, _ in instruction_clauses(r.brief):
+        reverse = re.search(r"倒叙|倒序|逆序|reverse (?:chronological|source) order", clause, re.I)
+        if reverse:
+            if not negated_prefix(clause[: reverse.start()]):
+                ordered = False
+            continue
+        match = re.search(
+            r"chronological order|source order|step[ -]by[ -]step|"
+            r"(?:按照?|遵循|保持)(?:原片|拍摄|时间|事件|操作|工序|步骤)(?:的)?(?:先后)?顺序|按步骤",
+            clause,
+            re.I,
+        )
+        if match:
+            prefix = clause[: match.start()]
+            ordered = not (negated_prefix(prefix) or re.search(r"不(?:再|用)?$|无需|避免", prefix))
+    return ordered
 
 
 def resolve(root: Path, name: str) -> Path:
@@ -110,6 +137,8 @@ class Visual(Description):
     width: int
     height: int
     seconds: float | None
+    offset: FiniteFloat = Field(default=0, ge=0)
+    profile: Profile | None = None
 
     def can_fill(self, frames: int, fps: int) -> bool:
         return self.seconds is None or self.seconds / (frames / fps) >= 0.1
@@ -151,17 +180,21 @@ def length(path: Path, stream: str) -> float:
     return value
 
 
-def describe(client: QwenVisualAnalysisClient, path: Path, name: str, preview: Path) -> Visual:
+def describe(
+    client: QwenVisualAnalysisClient,
+    path: Path,
+    name: str,
+    preview: Path,
+    window: Window | None = None,
+) -> Visual:
     stream = next((s for s in probe_json(path)["streams"] if s["codec_type"] == "video"), None)
     if not stream:
         raise ValueError("无法读取画面。")
     still = path.suffix.lower() in IMAGE
     seconds = None if still else length(path, "video")
-    filters = (
-        "scale=512:512:force_original_aspect_ratio=decrease,"
-        "pad=512:512:(ow-iw)/2:(oh-ih)/2:color=gray,setsar=1"
-    )
-    # Only a short, silent proxy leaves the renderer. Never send the source path.
+    if window:
+        seconds = window.end - window.start
+    filters = "scale=512:512:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1"
     subprocess.run(
         [
             "ffmpeg",
@@ -174,11 +207,12 @@ def describe(client: QwenVisualAnalysisClient, path: Path, name: str, preview: P
             "-protocol_whitelist",
             "file",
             *(["-loop", "1", "-framerate", "2"] if still else []),
+            *(["-ss", str(window.start)] if window else []),
             "-i",
             str(path),
             "-an",
             "-t",
-            "2" if still else str(PREVIEW_SECONDS),
+            "2" if still else str(seconds if window else PREVIEW_SECONDS),
             "-vf",
             "fps=2," + filters,
             "-threads",
@@ -197,8 +231,8 @@ def describe(client: QwenVisualAnalysisClient, path: Path, name: str, preview: P
         preview,
         Description,
         "In English, identify the main visible subject, its action, background, "
-        "placement and colors in at most 24 words. "
-        "Ignore gray padding. In text copy only clearly legible embedded titles or "
+        "placement, motion from start to end and colors in at most 32 words. "
+        "In text copy only clearly legible embedded titles or "
         "logos, else empty. Do not guess.",
         224,
     )
@@ -207,6 +241,8 @@ def describe(client: QwenVisualAnalysisClient, path: Path, name: str, preview: P
         width=stream["width"],
         height=stream["height"],
         seconds=seconds,
+        offset=window.start if window else 0,
+        profile=preview_profile(preview),
         **seen.model_dump(),
     )
 
@@ -232,7 +268,31 @@ def inspect(
     progress(0.10)
     client = QwenVisualAnalysisClient(settings)
     pictures = []
-    for index, name in enumerate(reel.pictures, 1):
-        pictures.append(describe(client, resolve(root, name), name, work / "visual.mp4"))
-        progress(0.1 + 0.28 * index / len(reel.pictures))
+    files = {name: resolve(root, name) for name in reel.pictures}
+    durations = {
+        name: length(p, "video")
+        for name, p in files.items()
+        if p.suffix.lower() in VIDEO and name not in reel.graphics
+    }
+    long = [name for name, t in durations.items() if t >= 12]
+    extra = (40 - len(files)) // max(1, len(long))
+    for index, (name, path) in enumerate(files.items()):
+        windows: list[Window | None] = [None]
+        if name in long:
+            budget = min(36, max(20, math.ceil((reel.duration or duration) / 2.5)))
+            count = min(budget, 1 + extra, math.ceil(durations[name] / 8))
+            takes = scan(
+                path,
+                work / "scan.mp4",
+                durations[name],
+                reel.fps,
+                count,
+                capacity=min(36, 1 + extra),
+            )
+            if takes:
+                windows = list(takes)
+        for j, window in enumerate(windows):
+            progress(0.1 + 0.28 * (index + j / len(windows)) / len(files))
+            pictures.append(describe(client, path, name, work / "visual.mp4", window))
+    progress(0.38)
     return Evidence(words=timing, duration=duration, visuals=pictures, sounds=sounds)

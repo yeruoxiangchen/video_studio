@@ -16,6 +16,7 @@ from PIL import Image
 
 from videostudio.narrated import AUDIO, IMAGE, VIDEO, Reel, length
 from videostudio.reel import narrate
+from videostudio.reel_judge import Comparison
 
 
 def media_name(index: int, filename: str, kind: str) -> str:
@@ -73,10 +74,22 @@ def run_job(
     cut = narrate(reel, root, folder / "cut", settings, progress)
     archive = folder / "project.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        for file in [cut.edl, *cut.project.iterdir()]:
-            z.write(file, file.relative_to(cut.movie.parent))
+        for file in [cut.edl, *cut.project.rglob("*")]:
+            if file.is_file() and not file.is_symlink():
+                z.write(file, file.relative_to(cut.movie.parent))
     progress(0.98)
     review = json.loads((cut.project / "review.json").read_text())
+    comparison = cut.project / "comparison.json"
+    selected = "original"
+    count = 1
+    strengths: set[str] = set()
+    if comparison.exists():
+        result = Comparison.model_validate_json(comparison.read_bytes())
+        selected = result.selection.selected
+        count = len(result.metrics)
+        for pair in result.matches:
+            if all(k not in result.selection.excluded for k in [pair.a, pair.b]):
+                strengths.update(key for key, winner in pair.votes().items() if winner == selected)
     out = prefix + "result/"
     info = {"expires-at": str(job.payload["expires_at"])}
     try:
@@ -94,6 +107,9 @@ def run_job(
         height=reel.height,
         frames=cut.frames,
         shot_count=review["shot_count"],
+        selected_edit=selected,
+        edit_count=count,
+        preferred_in=sorted(strengths),
         reviewed=len(review["observations"]),
         revised=review["revised"],
         files=[{"storage_key": out + s} for s in ("final.mp4", "project.zip")],

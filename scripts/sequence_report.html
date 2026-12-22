@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VideoStudio · 长片剪辑回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101514;color:#f2f1df;font:15px/1.65 system-ui,"Microsoft Yahei",sans-serif}
+main{max-width:1280px;margin:auto;padding:28px 4% 52px}header,nav,.controls,.line{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
+header{margin-bottom:22px;justify-content:space-between}b{font-weight:600}header b{font-size:20px;letter-spacing:-.7px}
+button,a{color:inherit;font:inherit;cursor:pointer}button{padding:8px 15px;border-radius:8px;border:1px solid #35443f;background:#19201e;text-align:left}
+button:hover{border-color:#dbecaf}button[aria-pressed=true]{background:#d6eda5;color:#151f18;border-color:#d6eda5}
+button:focus-visible,a:focus-visible{outline:3px solid #eac376}small,.muted,.notes{font-size:13px;color:#adb9b1}
+h1{font-size:clamp(26px,3.3vw,43px);font-weight:570;letter-spacing:-1px;line-height:1.15;margin:25px 0 10px}
+h2{font-size:17px;font-weight:500;margin:0 0 12px}p{margin:9px 0}
+.grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(320px,1fr);gap:30px;margin:24px 0 12px}
+video{display:block;width:100%;background:#080a09;border-radius:11px;aspect-ratio:16/9;max-height:70vh}
+video.portrait{aspect-ratio:5/4}.controls{margin:15px 0}.line{justify-content:space-between}
+aside{padding:19px 21px;background:#18201e;border:1px solid #2d3a36;border-radius:11px;min-width:0}
+a{color:#d6eda5;text-underline-offset:4px}table{width:100%;font-size:14px;text-align:right;font-variant-numeric:tabular-nums;border-collapse:collapse}
+th{color:#a9b6ae;font-size:12px;font-weight:400}th,td{padding:9px 0;border-bottom:1px solid #303b38}td:first-child,th:first-child{text-align:left}
+#jump{margin:12px 0;display:flex;gap:6px;flex-wrap:wrap}#jump button{padding:3px 9px;font-size:13px;color:#d6eda5}
+summary{cursor:pointer}details{border-top:1px solid #34413e;padding:12px 0;margin-top:12px}
+#desc{max-width:880px}.k{color:#d6eda5}#meta{font-variant-numeric:tabular-nums}
+@media(max-width:910px){main{padding:18px 4%}.grid{grid-template-columns:1fr;gap:14px}.controls{gap:6px}button{padding:6px 11px}video.portrait{aspect-ratio:4/5}}
+</style>
+<main>
+<header><b>VideoStudio <span class="muted">/ 剪辑回放</span></b><nav id="cases" aria-label="影片"></nav></header>
+<div class="line"><h1 id="title"></h1><a href="?blind=1" id="mode">进入盲选</a></div>
+<div class="muted" id="meta"></div>
+<div class="grid">
+<section>
+<video id="player" playsinline controls preload="metadata" aria-label="当前版本"></video>
+<div id="edits" class="controls" aria-label="切换版本"></div>
+<div class="line"><small id="hint">按数字键切换版本，保留播放位置。</small><a id="download" download>下载成片</a></div>
+<p id="error" role="alert"></p>
+<div id="steps" hidden>
+<h2>讲到这一步时，画面跟上了吗？</h2>
+<p class="notes" id="stepcount"></p>
+<div class="controls" id="cues"></div>
+<p class="notes">按旁白时间跳转。✓ 表示指定动作与对应旁白至少重叠半秒。△ 表示动作出现在其他时刻，或重叠过短。— 表示没用到标注片段。此处只计算时间线重合，其他角度也可能适合。</p>
+</div>
+</section>
+<aside>
+<div id="ballot" hidden>
+<h2>你更愿意发布哪版？</h2>
+<p class="notes">各版按随机顺序播放，共用同一条音轨。看看动作是否连贯、主体是否清楚、镜头是否讲清楚了故事。</p>
+<button id="pick">选当前版并揭晓</button> <button id="tie">难分高下</button>
+</div>
+<p id="choice" aria-live="polite"></p>
+<div id="verdict">
+<h2 id="decision"></h2>
+<table><thead><tr><th>剪法</th><th>镜头</th><th>最长</th><th>重复</th></tr></thead><tbody id="stats"></tbody></table>
+<p class="muted" id="selection"></p>
+<div id="changes"></div>
+<a id="review">查看局部试剪记录</a></div>
+<h2 style="margin-top:20px">跳到对比片段</h2>
+<div id="jump"></div>
+<p class="notes" id="votes"></p>
+<a id="record">查看双向评审记录</a>
+<div id="export" hidden>
+<p class="notes">选择只保留在本页。关闭前可保存已选结果。</p>
+<button id="save">导出盲选记录</button>
+</div>
+</aside>
+</div>
+<details open><summary>创作要求与素材</summary>
+<p id="desc"></p><a id="source" target="_blank" rel="noreferrer"></a>
+<p class="notes" id="track"></p></details>
+<details><summary>怎么看这些数据</summary>
+<p>每版共享相同的声音、时长和标题时间。预览为 10 帧每秒，交付版经过全片分段审看，可能含局部返修。</p>
+<p>重复占比按同一视频被重复剪入的源时间计算。最长镜头按画面轨计时，纯文字卡不计入。少重复、切得快都不能单独说明作品更好。</p>
+<p>模型分两次观看同一对剪法，交换位置后仍选中同一版的维度才计票。候选有明显额外黑帧、长时间静止或重复时优先排除。有效净票相同再比较这些风险。记录中包含实际播放窗口、意见和未采纳的判断。</p></details>
+</main>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const el=id=>document.getElementById(id), player=el("player");
+const list=JSON.parse(el("data").textContent), names={original:"原始分镜",flow:"连贯剪辑",accent:"重音剪辑",final:"交付版"};
+const dims={rhythm:"节奏",composition:"构图",narrative:"叙事"};
+let options=[],current=-1,active,base,pending=null;
+const blind=new URLSearchParams(location.search).has("blind"),orders={},choices={};
+function shuffle(keys){
+ for(let i=keys.length-1;i>0;i--){
+   const j=Math.floor(Math.random()*(i+1));[keys[i],keys[j]]=[keys[j],keys[i]];
+ }
+ return keys;
+}
+function pick(tied){
+ const id=list[active].id;
+ if(!blind||choices[id]||player.readyState<1)return;
+ const choice=options[current];
+ choices[id]={order:options,choice:tied?null:choice,letter:tied?null:"ABC"[current]};
+ openCase(active,choice);
+}
+el("pick").onclick=()=>pick(false);
+el("tie").onclick=()=>pick(true);
+el("save").onclick=()=>{
+ const a=document.createElement("a");
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(choices,null,2)],{type:"application/json"}));
+ a.download="VideoStudio-choices.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+};
+if(blind){el("mode").href="index.html";el("mode").textContent="返回回放"}
+const text=(id,s)=>el(id).textContent=s;
+function button(id,label,fn){const b=document.createElement("button");b.textContent=label;b.onclick=fn;el(id).append(b);return b}
+function choose(id,n){[...el(id).children].forEach((x,i)=>x.setAttribute("aria-pressed",String(n===i)))}
+function locate(t){
+ if(pending)pending.pos=t;else player.currentTime=t;
+}
+function stepsFor(name){
+ const r=list[active],hidden=!r.steps?.length||(blind&&!choices[r.id]);
+ el("steps").hidden=hidden;
+ el("cues").replaceChildren();
+ if(hidden)return;
+ const data=r.step_coverage[name];
+ text("stepcount",names[name]+" · 用过 "+data.filter(s=>s.shown>0).length+" 个动作片段，其中与讲解对上 "+data.filter(s=>s.aligned>=.5).length+" 个，共 "+data.length+" 个步骤。");
+ r.steps.forEach((s,i)=>{
+   const v=data[i], icon=v.aligned>=.5?"✓":v.shown>0?"△":"—";
+   button("cues",icon+" "+s.label,()=>locate(s.voice[0])).title="画面 "+v.shown+" 秒，重合 "+v.aligned+" 秒";
+ });
+}
+function watch(index,reset=false){
+ if(index===current||!options[index])return;
+ const name=options[index];current=index;stepsFor(name);
+ const pos=reset?0:(pending?.pos??player.currentTime);
+ const resume=!reset&&(pending?.resume??!player.paused);
+ pending={pos,resume};text("error","");choose("edits",index);
+ player.src=base+(name==="final"?"final.mp4":"project/variants/"+name+".mp4");
+}
+player.onloadedmetadata=()=>{
+ if(!pending)return;
+ const {pos,resume}=pending;pending=null;
+ player.currentTime=Math.min(pos,Math.max(0,player.duration-.08));
+ if(resume)player.play().catch(()=>{});
+};
+player.onerror=()=>text("error","找不到这版视频。请完整解压回放包，保留目录结构再打开。");
+function openCase(index,retain){
+ const r=list[index],key=r.choice.selected;
+ active=index;current=-1;base=r.id+"/delivery/";choose("cases",index);
+ text("title",r.title);text("meta","原片 "+Math.round(r.source_seconds)+" 秒   /   观察 "+r.windows+" 段   /   成片 "+r.seconds.toFixed(1)+" 秒   /   "+r.width+" × "+r.height);
+ player.className=r.height>r.width?"portrait":"";
+ const choice=choices[r.id], hidden=blind&&!choice;
+ el("ballot").hidden=!hidden;
+ for(const id of ["verdict","votes","record","download"])el(id).hidden=hidden;
+ el("export").hidden=!Object.keys(choices).length;
+ text("choice",!choice?"":choice.choice?"你选了 "+choice.letter+"「"+names[choice.choice]+"」。":"你的选择为难分高下。");
+ options=hidden?(orders[r.id]??=shuffle(Object.keys(r.edits))):["final",...Object.keys(r.edits)];
+ text("hint","按 1 至 "+options.length+" 切换版本，保留播放位置。");
+ el("edits").replaceChildren();el("stats").replaceChildren();
+ options.forEach((k,i)=>{
+   const letter=choice&&k!=="final"?"ABC"[choice.order.indexOf(k)]+" · ":"";
+   button("edits",hidden?"方案 "+"ABC"[i]:letter+names[k],()=>watch(i));
+   const v=k==="final"?r.final:r.edits[k], row=el("stats").insertRow();
+   if(k===key)row.className="k";
+   [names[k],v.shots,v.longest_shot.toFixed(1)+"s",(v.reused_fraction*100).toFixed(1)+"%"].forEach(s=>row.insertCell().textContent=s);
+ });
+ text("decision","采用「"+names[key]+"」");
+ const net=r.choice.net_votes, top=net[key];
+ const tied=Object.keys(net).some(k=>k!==key&&!r.choice.excluded[k]&&net[k]===top);
+ const excluded=Object.keys(r.choice.excluded).map(k=>names[k]);
+ text("selection",(excluded.length?"排除额外风险较高的"+excluded.join("、")+"。":"")+
+    (tied?"有效净票持平，依照画面风险择优。":top>0?"双向比较净胜 "+top+" 票。":"采用符合约束的剪法。")+
+    "本次审片试改 "+r.trials+" 处，采纳 "+r.repairs+" 处。");
+ el("review").href=base+"project/review.json";
+ el("changes").replaceChildren();
+ if(!hidden)for(const shot of r.repair_windows){
+   const row=document.createElement("div");row.className="controls";
+   row.append(shot.start.toFixed(2)+" s");
+   for(const [label,version] of [["修改前",key],["修改后","final"]]){
+     const b=document.createElement("button");b.textContent=label;
+     b.setAttribute("aria-label","第 "+shot.shot+" 段"+label);
+     b.onclick=()=>{
+       watch(options.indexOf(version));
+       const start=Math.min(shot.start+.16,(shot.start+shot.end)/2);
+       locate(start);
+     };
+     row.append(b);
+   }
+   el("changes").append(row);
+ }
+ const jumps=new Set(), counts={};
+ for(const m of r.matches){
+   for(const span of m.windows)jumps.add(Math.round(span[0]*10)/10);
+   if(r.choice.excluded[m.a]||r.choice.excluded[m.b])continue;
+   for(const [dim,winner] of Object.entries(m.votes)){
+     if(winner===key)counts[dim]=(counts[dim]||0)+1;
+   }
+ }
+ text("votes",Object.keys(counts).length?"双向观看均支持所选版本的维度包括"+Object.keys(counts).map(k=>dims[k]).join("、")+"。":"入围方案换位后，模型未给所选版本一致的偏好票。");
+ el("jump").replaceChildren();
+ [...jumps].sort((a,b)=>a-b).forEach(t=>button("jump",t.toFixed(1)+" s",()=>locate(t)));
+ text("desc",r.brief);el("source").href=r.source;text("source",r.credit+" ↗");
+ text("track","剪辑素材取自完整原片。声音固定使用原片第 "+r.audio_range_s.join(" 至 ")+" 秒的连续片段。");
+ el("record").href=base+"project/comparison.json";el("download").href=base+"final.mp4";
+ if(retain){current=options.indexOf(retain);choose("edits",current);stepsFor(retain)}
+ else watch(0,true);
+}
+list.forEach((r,i)=>button("cases",r.title,()=>openCase(i)));
+document.addEventListener("keydown",e=>{if(!e.altKey&&!e.metaKey&&!e.ctrlKey&&/^[1-4]$/.test(e.key))watch(Number(e.key)-1)});
+openCase(0);
+</script>
+</html>

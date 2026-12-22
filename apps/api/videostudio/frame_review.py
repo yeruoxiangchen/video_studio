@@ -253,3 +253,39 @@ def mono_evidence(op: FrameAction, samples: list[dict[str, float]], count: int, 
         f"逐帧核验结果：第 {start + 1} 至 {stop} 帧（两端均含）的采样点均为灰度，且亮度已保留。"
         "区间外的相邻采样帧应保持原样，已通过核对。无需再推断时间或颜色，仅检查其他可见损坏。"
     )
+
+
+def dissolve_curve(before: Path, after: Path, boundary: int, overlap: int) -> list[float] | None:
+    """Verify three actual mixtures of the outgoing tail and the incoming head.
+
+    The clock mapping is valid only for a single dissolve, with no other effects.
+    Similar images or a poor fit give no positive evidence, even at the right length.
+    """
+    from videostudio.reel_review import sample
+
+    if overlap < 4 or boundary < overlap:
+        return None
+    start = boundary - overlap
+    steps = [round(overlap * f) for f in (0.25, 0.5, 0.75)]
+    blend = sample(after, [start + k for k in steps])
+    sources = sample(before, [base + k for base in (start, boundary) for k in steps])
+
+    def reduced(image: np.ndarray) -> np.ndarray:
+        return np.asarray(
+            cv2.resize(image, (96, 54), interpolation=cv2.INTER_AREA), dtype=np.float32
+        )
+
+    curve = []
+    for i, k in enumerate(steps):
+        left = reduced(sources[i])
+        change = reduced(sources[i + len(steps)]) - left
+        observed = reduced(blend[i]) - left
+        scale = float(np.abs(change).mean())
+        if scale < 8:
+            return None
+        alpha = float(np.sum(observed * change) / np.sum(change * change))
+        residual = float(np.abs(observed - alpha * change).mean()) / scale
+        if abs(alpha - k / overlap) > 0.13 or residual > 0.20:
+            return None
+        curve.append(round(alpha, 3))
+    return curve if curve[0] < curve[1] < curve[2] else None

@@ -45,11 +45,19 @@ function Layer({layer: l}) {
       {title(l, f)}
     </div>
   );
-  const props = {style: {...style,objectFit:l.fit}, src:staticFile(l.source)};
-  if (/\.(mp4|mov|webm)$/i.test(l.source)) {
-    return <OffthreadVideo {...props} playbackRate={l.playback_rate ?? 1} muted trimBefore={Math.round(l.offset*fps)} />;
+  const src = staticFile(l.source);
+  const media = (style) => /\.(mp4|mov|webm)$/i.test(l.source)
+    ? <OffthreadVideo src={src} style={style} playbackRate={l.playback_rate ?? 1} muted trimBefore={Math.round(l.offset*fps)} />
+    : <Img src={src} style={style} />;
+  if (l.fit === "ambient") {
+    // Both draws use the same local frame, trim and speed. Only the backdrop crops.
+    return <>
+      {media({position:"absolute", left:"-9%", top:"-9%", width:"118%", height:"118%",
+        objectFit:"cover", opacity:l.opacity, filter:"blur("+width*0.046+"px) brightness(0.41) saturate(0.85)"})}
+      {media({...style,objectFit:"contain"})}
+    </>;
   }
-  return <Img {...props} />;
+  return media({...style,objectFit:l.fit});
 }
 
 const Film = () => <AbsoluteFill style={{backgroundColor:"black"}}>

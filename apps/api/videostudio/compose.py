@@ -7,6 +7,7 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from camcat.domain.project import StrictModel
 from camcat.rendering.fingerprint import probe_json
@@ -76,6 +77,134 @@ def mix_command(score: Composition, assets: dict[str, Path], output: Path) -> li
     ]
 
 
+def proxy_recipe(score: Composition) -> dict[str, Any]:
+    """Keep the layout, animation and source time while drawing a smaller comparison copy."""
+    data = score.model_dump(mode="json")
+    scale = min(1.0, 576 / max(score.width, score.height))
+    fps = min(10, score.fps)
+
+    def tick(frame: int) -> int:
+        return round(frame * fps / score.fps)
+
+    n = tick(score.frames)
+    data.update(
+        width=max(2, 2 * round(score.width * scale / 2)),
+        height=max(2, 2 * round(score.height * scale / 2)),
+        fps=fps,
+        frames=n,
+        audio=[],
+    )
+    for item in data["layers"]:
+        start = min(n - 1, tick(item["start"]))
+        item.update(
+            start=start,
+            end=max(start + 1, tick(item["end"])),
+            count_frames=tick(item["count_frames"]),
+            size=max(1, round(item["size"] * scale)),
+            blur=round(item["blur"] * scale),
+        )
+    return data
+
+
+def render_proxy(
+    score: Composition, media_root: Path, output: Path, mix: Path, heartbeat: Callable[[], None]
+) -> None:
+    recipe = proxy_recipe(score)
+    assets = score.assets(media_root)
+    output = output.resolve()
+    if output.exists():
+        raise FileExistsError(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent, prefix=".review-") as temp:
+        work = Path(temp)
+        clip = work / "proxy.mp4"
+        _render(work, assets, json.dumps(recipe), clip, heartbeat, mix=mix.resolve())
+        _validate(
+            clip, recipe["frames"], recipe["width"], recipe["height"], score.frames / score.fps
+        )
+        clip.rename(output)
+
+
+def _render(
+    work: Path,
+    assets: dict[str, Path],
+    recipe: str,
+    master: Path,
+    heartbeat: Callable[[], None],
+    *,
+    score: Composition | None = None,
+    project: Path | None = None,
+    mix: Path | None = None,
+) -> None:
+    build, cli, browser, run = remotion_runtime(work, heartbeat, 2400)
+    script = Path(__file__).with_name("composition.jsx")
+    for name, source in assets.items():
+        if source.suffix.lower() in {".wav", ".mp3", ".m4a", ".flac", ".glb"}:
+            continue
+        dest = build / "public" / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+    for folder in [project, build] if project is not None else [build]:
+        (folder / "timeline.json").write_text(recipe, encoding="utf-8")
+        shutil.copyfile(script, folder / "composition.jsx")
+    audio = mix or work / "mix.m4a"
+    picture = work / "picture.mp4"
+    if mix is None:
+        if score is None:
+            raise ValueError("合成需要时间线或混音。")
+        run(mix_command(score, assets, audio))
+    run(
+        [
+            *cli,
+            "render",
+            "composition.jsx",
+            "VideoStudio",
+            str(picture),
+            f"--browser-executable={browser}",
+            "--concurrency=4",
+            "--codec=h264",
+            "--crf=16" if mix is None else "--crf=20",
+            "--muted",
+            "--jpeg-quality=96",
+        ]
+    )
+    run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-i",
+            str(picture),
+            "-i",
+            str(audio),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(master),
+        ]
+    )
+
+
+def _validate(master: Path, frames: int, width: int, height: int, duration: float) -> None:
+    video, sound = probe_json(master, count_frames=True)["streams"]
+    if (
+        video["codec_name"] != "h264"
+        or int(video["nb_read_frames"]) != frames
+        or video["width"] != width
+        or video["height"] != height
+        or sound["codec_name"] != "aac"
+        or sound["channels"] != 2
+        or abs(float(sound["duration"]) - duration) > 0.05
+    ):
+        raise ValueError("成片的画面或音轨与时间线不一致。")
+
+
 def compose(
     timeline: Path, media_root: Path, output: Path, *, heartbeat: Callable[[], None] = lambda: None
 ) -> Delivery:
@@ -92,68 +221,16 @@ def compose(
         project = package / "project"
         project.mkdir(parents=True)
         master = package / "final.mp4"
-        build, cli, browser, run = remotion_runtime(work, heartbeat, 2400)
-        script = Path(__file__).with_name("composition.jsx")
-        for name, source in assets.items():
-            if source.suffix.lower() in {".wav", ".mp3", ".m4a", ".flac", ".glb"}:
-                continue
-            dest = build / "public" / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, dest)
-        recipe = score.model_dump_json(indent=2)
-        for folder in [project, build]:
-            (folder / "timeline.json").write_text(recipe, encoding="utf-8")
-            shutil.copyfile(script, folder / "composition.jsx")
-        audio = work / "mix.m4a"
-        picture = work / "picture.mp4"
-        run(mix_command(score, assets, audio))
-        run(
-            [
-                *cli,
-                "render",
-                "composition.jsx",
-                "VideoStudio",
-                str(picture),
-                f"--browser-executable={browser}",
-                "--concurrency=4",
-                "--codec=h264",
-                "--crf=16",
-                "--muted",
-                "--jpeg-quality=96",
-            ]
+        _render(
+            work,
+            assets,
+            score.model_dump_json(indent=2),
+            master,
+            heartbeat,
+            score=score,
+            project=project,
         )
-        run(
-            [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-nostdin",
-                "-i",
-                str(picture),
-                "-i",
-                str(audio),
-                "-map",
-                "0:v:0",
-                "-map",
-                "1:a:0",
-                "-c",
-                "copy",
-                "-movflags",
-                "+faststart",
-                str(master),
-            ]
-        )
-        video, sound = probe_json(master, count_frames=True)["streams"]
-        if (
-            video["codec_name"] != "h264"
-            or int(video["nb_read_frames"]) != score.frames
-            or video["width"] != score.width
-            or video["height"] != score.height
-            or sound["codec_name"] != "aac"
-            or sound["channels"] != 2
-            or abs(float(sound["duration"]) - score.frames / score.fps) > 0.05
-        ):
-            raise ValueError("成片的画面或音轨与时间线不一致。")
+        _validate(master, score.frames, score.width, score.height, score.frames / score.fps)
         edl = score.edl()
         (package / "edl.json").write_text(
             json.dumps(edl, ensure_ascii=False, indent=2), encoding="utf-8"

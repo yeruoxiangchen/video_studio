@@ -10,10 +10,26 @@ export function stageName(progress: number): string {
   if (progress < 0.05) return "任务排队中";
   if (progress < 0.1) return "转录旁白";
   if (progress < 0.38) return "观察画面素材";
-  if (progress < 0.58) return "根据旁白编排镜头";
-  if (progress < 0.68) return "合成初版";
+  if (progress < 0.49) return "根据旁白编排镜头";
+  if (progress < 0.52) return "生成剪辑方案";
+  if (progress < 0.60) return "制作方案预览";
+  if (progress < 0.66) return "比较节奏、构图和叙事";
+  if (progress < 0.68) return "合成选定版本";
   if (progress < 0.79) return "逐段审片";
   if (progress < 0.88) return "对照两个剪法";
   if (progress < 0.96) return "渲染返修版";
   return "打包成片和时间线";
+}
+
+const editNames: Record<string, string> = {original: "原始分镜", flow: "连贯剪辑", accent: "重音剪辑"};
+const aspects: Record<string, string> = {rhythm: "节奏", composition: "构图", narrative: "叙事"};
+
+export function decisionText(output: Record<string, unknown>): string {
+  const count = Number(output.edit_count);
+  if (!(count > 1)) return "";
+  const wins = Array.isArray(output.preferred_in)
+    ? output.preferred_in.map(k => aspects[String(k)]).filter(Boolean).join("、") : "";
+  const edit = editNames[String(output.selected_edit)] || "当前版本";
+  const basis = wins ? "双向比较中获选的项目有" + wins : "结合素材重复、静止和黑帧情况择优";
+  return `比较了 ${count} 版，选用「${edit}」。${basis}。工程包内含各版预览和时间线。`;
 }

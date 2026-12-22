@@ -22,6 +22,7 @@ test("narrated reel survives reload, plays and exports its edit decisions", asyn
   await dialog.locator("input[name=pictures]").setInputFiles(
     ["phone_slide.mp4", "bills.png", "calendar_2026.jpg", "photo_wall_scroll.jpg"].map(from)
   );
+  await expect(dialog.locator("select[name=versions]")).toHaveValue("3");
   const post = page.waitForResponse(r => r.url().endsWith("/narrated-reels") && r.request().method() === "POST");
   await dialog.getByRole("button", { name: "开始编排" }).click();
   const response = await post;
@@ -48,6 +49,17 @@ test("narrated reel survives reload, plays and exports its edit decisions", asyn
     "-p", info.outputPath("project.zip"), file,
   ], { encoding: "utf8" }));
   const review = entry("project/review.json");
+  const comparison = entry("project/comparison.json");
+  const names = Object.keys(comparison.metrics);
+  expect(names.length).toBeGreaterThanOrEqual(2);
+  expect(comparison.matches.length).toBe(names.length * (names.length - 1) / 2);
+  const files = execFileSync("unzip", ["-Z1", info.outputPath("project.zip")], {encoding: "utf8"}).split("\n");
+  for (const name of names) {
+    expect(files).toContain(`project/variants/${name}.mp4`);
+    expect(entry(`project/variants/${name}-timeline.json`).audio).toEqual(entry("project/timeline.json").audio);
+  }
+  expect(entry("project/initial.json")).toEqual(entry(`project/variants/${comparison.selection.selected}-story.json`));
+  await expect(dialog.getByText(/比较了 .* 版/)).toBeVisible();
   const story = entry("project/story.json");
   expect(story.beats.length).toBe(review.shot_count);
   const cuts: number[] = review.boundaries;
