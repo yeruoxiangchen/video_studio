@@ -112,3 +112,22 @@ export CAMCAT_LIBRARY_RETRIEVAL_ENABLED=false CAMCAT_VIDEOSTUDIO_MCP_ENABLED=tru
 - `tests/integration/test_code_session.py` 使用 `VIDEOSTUDIO_TEST_API` 和 `CAMCAT_RESOLVE_TEST_MEDIA/mdn-cc0-flower.mp4` 测试真实连续编辑、冲突与回退。
 - `tests/integration/test_shotcut_external.py` 和 `tests/integration/test_code_project.py` 使用真实外部进程。后者还需设置 `VIDEOSTUDIO_REMOTION_TEMPLATE`、`VIDEOSTUDIO_REMOTION_NODE`、`VIDEOSTUDIO_REMOTION_BROWSER`，对应工具目录的 `remotion`、`node`、`browser/chrome-headless-shell`。
 - `apps/web/e2e/videostudio.spec.ts` 中的 Code Agent 用例通过浏览器上传、剪辑、播放和下载工程。设置 `VIDEOSTUDIO_CODE_TEST=1`、`CAMCAT_E2E_BASE_URL`、`CAMCAT_E2E_API_BASE` 以及指向原片的 `VIDEOSTUDIO_E2E_MEDIA`。
+
+## 精确编辑和多素材合成
+
+- 在新项目里，明确的单镜头帧区间、秒区间、左右分区以及带位置的移动加滤镜可以直接编译为可检查的程序。分段降音量和黑白效果能分别保留各自时间范围。未能完整识别的复合要求继续由代码模型规划。
+- 输入「调用 Shotcut MCP 把最后一个镜头移到最前面，只把调整后排第二的镜头左右镜像」。程序先移动、重读时间线，再按移动后的位置应用镜像。上下翻转与左右镜像使用不同工具。
+- 对 90 秒内、未变速、时间戳与恒定帧率吻合的单镜头，明确要求自动剪掉纯黑故障时可检测唯一的内部黑场。多处黑场或片头片尾黑场需要指定时间。检查按 96×54 亮度下采样，亮度低于 12 的像素超过 98.5% 且连续至少 0.18 秒才记为候选。
+- 单镜头人物请求可以通过自然语言选取跟踪打码或主体保色。指定衣服颜色时，先找整个人，再用衣着文字与局部颜色排除冲突候选。多个同色目标仍建议明确位置或给起始框。主体保色会检查预览是否大面积变白或变黑，分段去色会单独核对边界内外帧。
+- 本地脚本还可以使用[多素材时间线与局部返修](composition.md)进行商业短片合成，输出可继续修改的工程、MP4 和 EDL。
+
+### 用有颜色的素材做回归
+
+`scripts/benchmark_scoped_edits.py` 使用同一段 30 fps、90 帧的视频，分别测试限时去色、左右分区和中部独立通道操作。它比较实际解码画面和参考结果，同时统计原片直接交付会得到的误差。原片与目标太接近时标为 `inconclusive`，避免误计为成功。
+
+```bash
+PYTHONPATH=apps/api:. python -m scripts.benchmark_scoped_edits \
+  --api http://127.0.0.1:18960 --source "$corpus/flower.mp4" --out "$results"
+```
+
+每项生成独立工程和成片，`scores.jsonl` 记录目标区域与受保护区域的最坏单帧平均绝对误差。缩放到最长边 480 像素后，允许的误差上限分别为 10 和 7，颜色通道范围为 0 到 255。使用画面变化明显且颜色丰富的素材。
