@@ -61,6 +61,9 @@ markers = [
 where = ["apps/api"]
 include = ["camcat*", "videostudio*"]
 
+[tool.setuptools.package-data]
+videostudio = ["composition.jsx"]
+
 [tool.ruff]
 target-version = "py312"
 line-length = 100
@@ -70,6 +73,9 @@ force-exclude = true
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = ["B008"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["services"]
 
 [tool.mypy]
 python_version = "3.12"

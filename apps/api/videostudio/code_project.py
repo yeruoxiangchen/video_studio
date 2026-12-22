@@ -61,8 +61,10 @@ def _timeline(cut: Export, path: Path, fps: float, audio: bool) -> None:
     otio.adapters.write_to_file(timeline, str(path))
 
 
-def _remotion(cut: Export, work: Path, heartbeat: Callable[[], None], timeout: float) -> Path:
-    """Import a verified master, keeping shot boundaries and mix. Run only trusted CLI code."""
+def remotion_runtime(
+    work: Path, heartbeat: Callable[[], None], timeout: float
+) -> tuple[Path, list[str], Path, Callable[[list[str]], None]]:
+    """Create a private build workspace for a trusted, bundled composition."""
     template = _tool("TEMPLATE")
     node = _tool("NODE")
     browser = _tool("BROWSER")
@@ -129,6 +131,12 @@ def _remotion(cut: Export, work: Path, heartbeat: Callable[[], None], timeout: f
                     detail = output.read().decode(errors="replace").replace(str(work), ".")
                 raise ValueError(f"Remotion 导出失败（{proc.returncode}）。{detail[-540:]}")
 
+    return project, cli, browser, run
+
+
+def _remotion(cut: Export, work: Path, heartbeat: Callable[[], None], timeout: float) -> Path:
+    """Import a verified master, keeping shot boundaries and mix. Run only trusted CLI code."""
+    project, cli, browser, run = remotion_runtime(work, heartbeat, timeout)
     streams = probe_json(cut.movie)["streams"]
     video = next(s for s in streams if s["codec_type"] == "video")
     fps = Fraction(video["avg_frame_rate"])
