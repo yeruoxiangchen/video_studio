@@ -9,7 +9,19 @@ from camcat.domain.frame_effect import Box, FrameAction, Region, Speed, Tracked,
 from camcat.domain.shotcut import Action
 from camcat.editing.text import instruction_clauses, negated_prefix
 
-FRAME_REQUEST = (
+WARP = (
+    r"(?:画面|图像|像素|逐行|逐列|偏移).{0,15}(?:扭曲|扭动|正弦波)"
+    r"|(?:波纹|扭曲|水波)(?:特效|效果|滤镜)|位移场|像素重映射|空间变形|\bremap\b"
+)
+CUSTOM = WARP + (
+    r"|"
+    r"自定义(?:的|一个|代码|逐帧|视频|画面)*(?:特效|滤镜|处理|效果)"
+    r"|自写|自己写|写代码|逐帧编程|像素编程|python_fx|opencv|numpy|custom (?:pixel|effect|filter)"
+    r"|(?:红色|蓝色|绿色|RGB|BGR)通道"
+    r"|(?:交替|奇数|偶数|分区|分块).{0,12}(?:平移|扭曲|移动|偏移)"
+)
+FRAME_REQUEST = CUSTOM + (
+    r"|"
     r"马赛克|模糊|虚化|背景黑白|黑白|去色|反色|锐化|降噪|暗角|复古|褐色|旋转|翻转|镜像"
     r"|定格|变速|倍速|加速|慢放|倒放|推近|拉远|放大|缩放|画中画|抠像|抠图|绿幕|换背景"
     r"|饱和度|对比度|伽马|跟踪|追踪|打码|遮罩|掩膜"

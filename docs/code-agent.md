@@ -4,6 +4,8 @@
 
 ## 可以直接试的需求
 
+- 直接调用 Shotcut MCP，把第二个镜头移到最前面，给移动后的镜头整体提亮 10%，再和下一个镜头叠化 0.3 秒。
+- 自定义逐帧特效。从画面中央向外扩张一圈黄色圆环，初始半径为画面高度的 10%，每秒增加 5%，保留原片和原声。
 - 生成一段 3 秒横屏短片。固定机位拍早晨木桌上的白色陶瓷杯，杯口有细细的热气向上飘。直接导出。
 - 制作一条横屏风光短片，只用生成画面。两个镜头各 3 秒，转场前总时长 6 秒。先展示朝阳照亮的雪山山峰，再展示一艘红色小船漂在平静的湖面上。无字幕，无配乐。两个镜头之间加 0.5 秒叠化。用 Remotion 导出成片。
 - 上传两段素材后输入「先展示锦鲤游动，再切到热茶杯。只给平均画面亮度最低的镜头提亮 10%，两个镜头之间加 0.5 秒叠化。用 Remotion 导出成片」。
@@ -21,6 +23,28 @@
 ### 镜头 2
 - 描述：一艘红色小船漂在湖面上。
 ```
+
+## 让程序读取工程，再写特效
+
+开启「编程剪辑」后，用自然语言提出需求即可。展开「剪辑程序与审片记录」可以核对模型本轮调用的原生工具、生成的代码和审片意见。下面的程序先查询真实工程，给第一段加可编辑的原生滤镜，再逐帧绘制一个红色圆点。
+
+```python
+clips = shotcut("get_timeline")["clips"]
+shotcut("apply_filter", producer_id=clips[0]["producer_id"],
+        filter_name="brightness", params={"level": 1.1})
+
+def effect(frame, t):
+    h, w = frame.shape[:2]
+    cv2.circle(frame, (int(w * (t / 4 % 1)), h // 2), max(2, h // 50), (0, 0, 255), -1)
+    return frame
+
+edit("python_fx", shot=1)
+```
+
+- 每次尝试都会用当前主轨片段创建临时 Shotcut 工程。模型可以直接调用 `get_timeline`、`project_info`、`move_clip`、`remove_clip`、`trim_clip`、`apply_filter`、`set_transition`、`append_text_overlay`。路径、工程创建、素材导入和交付由工作台管理。先移动或删除镜头，再剪切和添加滤镜。移动后重新查询镜头顺序。上轮保留的效果在合并草稿时按镜头身份继承。
+- `effect(frame, t)` 每次收到一帧可写的 BGR uint8 数组，`t` 为镜头内秒数，从零起算。返回与输入同形状的数值数组。支持向量运算、切片、条件语句和部分 [NumPy、OpenCV 函数](../apps/api/camcat/domain/pixel_code.py)。按画面宽高计算位置，以适应预览和正式导出的分辨率。每个程序定义一个函数，可用于多个镜头或时间段。允许一个固定次数的循环，例如 `for i in range(8)`，次数须为 1 至 64 的整数常量。
+- 自定义处理位于画布适配之后、常规逐帧工具及原生滤镜之前。沿用 `first_frame`、`last_frame` 或 `start_s`、`end_s` 控制范围。音轨通过原来的 FFmpeg 图处理。预览按请求核对改动区域的重心、宽度变化速度、指定颜色和通道移动方向。代码异常、非法输出或整个区间的像素都没变化会触发重新编程。
+- 自定义处理使用 Linux 子进程，依赖 `libseccomp.so.2`。载入库后启用系统调用白名单，关闭文件打开、网络访问和新进程创建。单镜头上限为 9000 帧，每帧最多 8,847,360 像素。子进程使用 90 秒 CPU 时间预算和 1.5 GiB 虚拟地址空间上限。请在隔离的工作容器里处理模型代码。
 
 ## 运行
 
@@ -63,7 +87,7 @@ export CAMCAT_LIBRARY_RETRIEVAL_ENABLED=false CAMCAT_VIDEOSTUDIO_MCP_ENABLED=tru
 
 1. LangGraph 读取当前项目。创作任务复用原有分镜、项目素材、可选检索、生成和混音。导演先看初剪，按问题发起换片、重排、生成或字幕调整，比较两个版本。尚有问题时保存草稿并暂停自动发布。
 2. 读取实际视频帧的亮度以及已分析的动作、构图和对白。模型可写循环与条件。明确指定先后关系时，先排镜头再按新编号调色。还原打乱的剧情时，先根据首尾字幕和原声衔接对片段分组。匹配充分时由 SciPy 选择声音衔接最平滑的顺序，其他情况交给模型按剧情排序。分镜选片会用视频并排对照来检查候选。
-3. [Monty](https://github.com/pydantic/monty) 在子进程中运行受限 Python。脚本获得 `shots` 和 `arrange`、`edit`、`clear_effects` 三个入口。脚本只能提出操作，不能直接访问宿主文件、网络或项目凭据。工作台用会话内的 MCP 工具修改草稿，用独立 stdio 进程运行外部 Shotcut MCP。
+3. [Monty](https://github.com/pydantic/monty) 运行剪辑脚本。脚本读取 `shots`，通过 `shotcut` 直接调用外部 stdio MCP 服务，再根据工具的实际返回值继续执行。已有的 `arrange`、`edit` 和 `clear_effects` 入口继续可用。工作台把可复现的变更合入当前版本的草稿。
 4. 视觉模型抽样检查渲染预览，程序校验可识别的区间、亮度参数、叠化时长、音频峰值等。按分镜完整选片时，先对照每个镜头的时段审片。发现不符或看不清的地方，再单独回放对应片段。只有复看仍发现明确冲突才要求换片。短叠化可能落在两次采样之间，因此额外用帧数核对重叠时长。编程环节最多尝试三次，每次从相同快照开始。三次未通过就保留原版本。
 5. 通过后写入 `state.metadata.code_revision`，记录源码、效果、审片反馈及时间线摘要。版本冲突返回 HTTP 409。回退创建新版本，恢复当时的源码与效果。普通剪辑改动时间线后，旧程序不再自动套用。
 6. 从 `completed` 事件取得 `render_job_id`，通过 `GET /api/v1/jobs/{id}` 查看结果。成功后读取 `result.download_url` 和 `result.shotcut_download_url`。
@@ -76,11 +100,14 @@ export CAMCAT_LIBRARY_RETRIEVAL_ENABLED=false CAMCAT_VIDEOSTUDIO_MCP_ENABLED=tru
 - 只有按原顺序还原片段时才使用整段的声音衔接优化。独立录制、重复配乐或更换过音轨的片段可能缺少有效的衔接线索，建议核对人物动作和故事顺序。
 - 单镜头横移复检会参考实际背景位移。启用 `CAMCAT_CAMERA_GENERATION_ENABLED` 与 `CAMCAT_GENERATED_DEPTH_GUIDE_ENABLED` 且提供 minWM 和深度生成后端时，最长 5 秒的明确横移修复可先生成运镜样片，再用深度引导重拍。参考图和相机引导互斥。已有授权运镜参考另由 `CAMCAT_MOTION_REFERENCE_ENABLED` 控制。
 - 解压后使用 Shotcut 打开 `edit.mlt`。有配音、字幕或复杂轨道的原时间线会先合成底片。ZIP 包可能保留裁掉的素材，分享前请核对内容。临时原片及关联工程沿用四小时有效期。
-- `program.txt` 是本轮在工作台内运行的 Python，`revision.json` 是对应审片记录。导出使用已确认的操作，不会再次执行存档代码。
+- `program.txt` 保存本轮源码，`revision.json` 保存原生调用顺序、参数和审片记录。导出重放已确认的操作，只在隔离子进程里按交付分辨率重新计算已审核的逐帧函数。
 - 指定 Remotion 时，通过 OpenTimelineIO 和官方 CLI 导入分镜、混音并渲染。在 `remotion/` 执行 `npm ci`、`npm run dev`，打开 `VideoStudio` 合成。可以继续编写 React 图层。原生标题和叠化可在 Shotcut 工程中修改。逐帧效果已合成到素材，调整这些参数需用原片在 VideoStudio 重新导出。
 
 ## 回归入口
 
+- `tests/integration/test_direct_shotcut.py` 在外部 Shotcut MCP 进程验证重排后的 ID、跨工具参数、动态反色和音轨保留。设置 `CAMCAT_RESOLVE_TEST_MEDIA` 指向包含 `mdn-cc0-flower.mp4` 的目录。`apps/api/tests/unit/test_program_effect.py` 覆盖逐帧代码的允许范围、时间窗和画面测量。
+- 浏览器用例 `Code Agent directly edits Shotcut` 使用至少 4 秒、顶部没有红色物体的原片。用例检查工具记录，再解码 MP4，检查第 1 秒和第 3 秒的红条宽度是否分别接近画宽的 20% 和 60%。
+- 试用新的变形效果时，可输入「自定义逐帧特效。让画面像水波一样左右扭动，每一行的水平偏移按正弦波变化，一个画面高度内恰好两个波长，振幅是画面宽度的 4%，相位每秒增加一圈。越界像素从另一侧循环补入。」在 `program.txt` 中核对模型计算的位移，再检查主体在不同高度的位移方向和周期。
 - `apps/api/tests/unit/test_code_agent.py` 覆盖实际 Python 执行、参数校验、时间线继承、镜头顺序和审片逻辑。
 - `tests/integration/test_code_session.py` 使用 `VIDEOSTUDIO_TEST_API` 和 `CAMCAT_RESOLVE_TEST_MEDIA/mdn-cc0-flower.mp4` 测试真实连续编辑、冲突与回退。
 - `tests/integration/test_shotcut_external.py` 和 `tests/integration/test_code_project.py` 使用真实外部进程。后者还需设置 `VIDEOSTUDIO_REMOTION_TEMPLATE`、`VIDEOSTUDIO_REMOTION_NODE`、`VIDEOSTUDIO_REMOTION_BROWSER`，对应工具目录的 `remotion`、`node`、`browser/chrome-headless-shell`。

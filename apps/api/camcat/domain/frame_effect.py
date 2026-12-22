@@ -3,8 +3,9 @@
 import math
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
+from camcat.domain.pixel_code import parse_effect
 from camcat.domain.project import StrictModel
 
 Shot = Annotated[int, Field(ge=1, le=256, strict=True)]
@@ -189,7 +190,20 @@ class AudioGain(Window):
     db: float = Field(ge=-96, le=12, allow_inf_nan=False)
 
 
-FrameAction = Look | Grade | Region | Tracked | Zoom | Rotate | Layer | Speed | AudioGain
+class PythonEffect(Window):
+    tool: Literal["python_fx"]
+    code: str = Field(min_length=1, max_length=4096)
+
+    @field_validator("code")
+    @classmethod
+    def valid_code(cls, value: str) -> str:
+        parse_effect(value)
+        return value
+
+
+FrameAction = (
+    Look | Grade | Region | Tracked | Zoom | Rotate | Layer | Speed | AudioGain | PythonEffect
+)
 
 FRAME_TOOLS = """以下是逐帧工具，所有工具必填 shot (1 起)。
 可选 first_frame/last_frame（含末帧，只填 first_frame 就是单帧），

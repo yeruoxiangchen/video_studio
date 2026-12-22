@@ -2163,6 +2163,11 @@ function AgentInputBar({ workspace }: { workspace: WorkspaceController }) {
         <details className="mb-2 text-[11px] text-zinc-300">
           <summary className="cursor-pointer text-sky-200">剪辑程序与审片记录</summary>
           <div className="mt-2 max-h-48 space-y-1 overflow-auto">
+            {!!revision.shotcut_calls?.length && (
+              <p aria-label="Shotcut MCP 调用记录" className="break-words text-sky-200">
+                Shotcut MCP　{revision.shotcut_calls.join(" → ")}
+              </p>
+            )}
             <pre aria-label="剪辑程序源码" className="whitespace-pre-wrap break-words rounded-md bg-black/40 p-2">{revision.source}</pre>
             {revision.feedback.map((text, i) => (
               <p className="break-words" key={i}>第 {i+1} 次 · {i + 1 === revision.attempts ? "通过" : "修订"}　{text}</p>

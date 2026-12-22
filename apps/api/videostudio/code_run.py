@@ -8,7 +8,8 @@ from functools import partial
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
-from typing import Any, Literal
+from textwrap import dedent, indent
+from typing import Annotated, Any, Literal
 
 import cv2
 from camcat.agent.direction import Screening, direct_request, structured
@@ -22,20 +23,22 @@ from camcat.domain.frame_effect import (
     FrameAction,
     Grade,
     Layer,
+    PythonEffect,
     Region,
     Speed,
     Tracked,
+    Window,
 )
 from camcat.domain.project import EditingProjectV2, StrictModel, TextTrack
 from camcat.domain.reducer import CommandConflict
-from camcat.domain.shotcut import Blend, Brightness, CodeRevision, Crop, Plan, Title
+from camcat.domain.shotcut import Blend, Brightness, CodeRevision, Crop, Gain, Plan, Title
 from camcat.editing.text import instruction_clauses, mask_quoted_text, negated_prefix
 from camcat.media.shot_motion import describe_motion, shot_motion_windows
 from camcat.schemas import EditingSessionResponse
 from camcat.services.object_store import ObjectStore
 from camcat.services.providers import QwenChatClient
 from camcat.services.visual_edit_review import VisualEditReviewer, tracking_fault
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, WithJsonSchema
 
 from videostudio.code_edit import Candidate, apply_program, previous, remember
 from videostudio.code_sequence import (
@@ -45,15 +48,26 @@ from videostudio.code_sequence import (
     reconstruct_story,
 )
 from videostudio.delivery import authorized
+from videostudio.direct import execute_direct
 from videostudio.frame_intent import (
+    CUSTOM,
     FRAME_REQUEST,
     FRAMES,
+    SECONDS,
+    WARP,
     check_windows,
     frame_arguments,
     moves,
     requested_targets,
 )
-from videostudio.frame_review import review_context, witnesses
+from videostudio.frame_review import (
+    BGR,
+    WIDTH_GROWTH,
+    check_pixels,
+    check_placement,
+    review_context,
+    witnesses,
+)
 from videostudio.preview import Previews
 from videostudio.program import Proposal, execute
 from videostudio.shotcut import Cut, explicit_range, render
@@ -72,6 +86,32 @@ class Script(StrictModel):
         ):
             return "\n".join(line.strip().removesuffix(",") for line in self.lines)
         return "\n".join(self.lines)
+
+
+# Keep line validation local. Compiling a long regular expression into the decoder's
+# grammar slows down generation for every token, even those outside a code line.
+CodeLine = Annotated[str, Field(pattern=r"^[^\r\n`]{1,220}$"), WithJsonSchema({"type": "string"})]
+
+
+class EffectScript(StrictModel):
+    """Separate MCP statements from vector math and bind the reviewed frame intervals."""
+
+    setup: list[CodeLine] = Field(max_length=32)
+    body: list[CodeLine] = Field(min_length=1, max_length=24)
+    targets: list[Window] = Field(min_length=1, max_length=32)
+
+    @property
+    def code(self) -> str:
+        script = [
+            dedent("\n".join(self.setup)).strip(),
+            "def effect(frame, t):",
+            indent(dedent("\n".join(self.body)), "    "),
+        ]
+        for target in self.targets:
+            fields = target.model_dump(exclude_none=True)
+            args = ", ".join(f"{name}={value!r}" for name, value in fields.items())
+            script.append(f"edit('python_fx', {args})")
+        return "\n".join(script).strip()
 
 
 class SequenceScript(StrictModel):
@@ -135,7 +175,7 @@ def needs_film(project: EditingProjectV2, brief: str, image: bool) -> bool:
     return (
         image
         or not project.sources
-        or direct_request(brief)
+        or direct_request(re.sub(r"(?:直接)?导出(?:视频|成片)[。.!！\s]*$", "", brief))
         or ("外部素材0%" not in brief and _requested(r"生成|补拍|创作|素材库|配乐|BGM", brief))
     )
 
@@ -274,6 +314,16 @@ def check_intent(
 ) -> None:
     if not (p.edits or p.effects.actions or p.order or p.clear):
         raise AgentInputError("需要实际剪辑操作。", code="program_empty")
+    if _requested(CUSTOM, brief) and not any(
+        isinstance(a, PythonEffect) for a in p.effects.actions
+    ):
+        raise AgentInputError(
+            "请定义 effect(frame, t) 并调用 edit('python_fx',shot=1)。", code="program_kernel"
+        )
+    if _requested(r"Shotcut\s*MCP", brief) and "get_timeline" not in p.shotcut_calls:
+        raise AgentInputError(
+            "先用 clips=shotcut('get_timeline')['clips'] 取得镜头。", code="program_session"
+        )
     if prepared and only_publish(brief) and (p.edits or p.effects.actions or p.clear):
         raise AgentInputError("请直接交付已通过审片的镜头序列。", code="film_publish")
     text = mask_quoted_text(brief)
@@ -440,12 +490,49 @@ the actual shot numbers in the same order as the scene labels. Do not include ot
 WRITE_INTRO = """Return JSON with one field lines, an array of Python lines for video editing.
 You have a variable shots (list of dictionaries shown in input, original one-based shot numbers).
 Never define or copy shots. Use the shortest program possible. No comments or blank lines.
-One line per item. Use four leading spaces per indentation level. Example for a batch adjustment:
-{"lines":["for s in shots:","    edit('brightness',shot=s['shot'],level=1.1)"]}
+One line per item. Use four leading spaces per indentation level.
 Use real Python loops, indexing, sorted, if and arithmetic when useful. No imports, files, paths,
-print, main, return statement or markdown. The ONLY functions that actually change the cut are:
+print, main or markdown.
 arrange([3,1,2]) selects full-length shots in this order, dropping absent shots. Optional, once
 and FIRST. IDs are shot numbers, not filenames. No repeats. Later indices are renumbered.
+"""
+
+NATIVE = """For whole-clip native edits call the real Shotcut MCP directly from Python.
+The host saves, renders and exports automatically. Stop after the requested edits.
+Never call export_video, render or save. Use only the following signatures.
+Get IDs from the returned clips. No project_name or paths. Example for +10% brightness:
+{"lines":["clips = shotcut('get_timeline')['clips']",
+"shotcut('apply_filter',producer_id=clips[0]['producer_id'],filter_name='brightness',params={'level':1.1})"]}
+clip fields: producer_id,position (1-based),in_s,out_s,timeline_start_s,timeline_end_s,filters.
+Use shotcut('project_info') for width,height,fps,duration_s,clip_count.
+Other exact signatures with pid from clips:
+shotcut('move_clip',producer_id=pid,to_position=1) or shotcut('remove_clip',producer_id=pid)
+then refresh clips. Use move_clip OR arrange. Never call shotcut after arrange or edit.
+shotcut('trim_clip',producer_id=pid,in_s=0.2,out_s=1.5) source seconds, single clip only.
+apply_filter names: brightness(level=0..2), volume(level=-60..12 dB), crop(left,top,right,bottom),
+fadeInBrightness,fadeOutBrightness,fadeInAudio,fadeOutAudio (duration_s). params is a dict.
+shotcut('set_transition',from_producer_id=pid,to_producer_id=next_pid,duration_s=0.5)
+shotcut('append_text_overlay',text='...',start_s=0,end_s=1.5) only when requested.
+Do each change once. Use edit for frame effects and non-native operations.
+"""
+
+PIXELS = """
+For a new visual effect missing from the tools, write Python code yourself. Use this structure:
+{"lines":["def effect(frame, t):","    h, w = frame.shape[:2]","    out = frame.copy()",
+"    out[:, :, 0] = np.roll(frame[:, :, 0], int(w * 0.02), axis=1)","    return out",
+"edit('python_fx', shot=1)"]}
+Replace the example computation completely according to the brief. Use vectorized math.
+frame is a writable BGR uint8 NumPy array H,W,3. t is seconds since shot start. Return same shape.
+Use relative sizes from h,w. Colors are BGR e.g. red=(0,0,255). No imports, other functions
+or references to shots/outer variables. np and cv2 are already provided.
+You may use one for loop over range(N) with a literal integer N from 1 to 64.
+For different changes in each region, iterate over the regions and use array slices.
+np.roll(array, shift, axis=1) uses a single integer shift per slice.
+Use slicing, math, if, abs, min, max, int, float, round, len. np.indices, arange, sin, cos,
+sqrt, hypot, where, clip, roll, stack, array, float32, uint8, zeros_like. cv2.Canny, GaussianBlur,
+cvtColor, bitwise_not, addWeighted, remap, split, merge, rectangle, circle, line. No I/O.
+Put edit('python_fx',shot=1) OUTSIDE the function as the final line, with start_s/end_s or
+first_frame/last_frame only for an explicit window. Never put source in an argument.
 """
 
 EDIT_TOOLS = (
@@ -477,13 +564,152 @@ All shot numbers refer to the timeline before any source_shot layers are consume
 
 WRITE = (
     WRITE_INTRO
+    + NATIVE
     + EDIT_TOOLS
+    + PIXELS
     + """A montage must select by visual evidence and dialogue, not file order.
 Match storyboard subject, background, motion, direction and scale. For narrative order consider
 what happens before/after, entrances, exits and conversations. Use entire sources when requested.
 Revisions start from the same ORIGINAL input; return the complete corrected program, not a delta.
 If already assembled and no edits needed, use arrange([s['shot'] for s in shots])."""
 )
+
+
+NATIVE_ADJUSTMENT = r"提亮|调亮|亮度|调暗|音量|音频|分贝|dB|原声降低|淡入|淡出"
+
+
+def author_prompt(brief: str) -> str:
+    if _requested(CUSTOM, brief):
+        prompt = "编写最简洁的 Python 视频处理程序。按此 JSON 格式，每行一个字符串。\n"
+        mixed = _requested(NATIVE_ADJUSTMENT, brief)
+        regions = re.search(r"重复|分块|交替|奇数|偶数|网格|区域|条带|分区", brief)
+        if mixed:
+            prompt += """{"setup":["clips = shotcut('get_timeline')['clips']"],
+"body":["h, w = frame.shape[:2]","out = frame.copy()","return out"],"targets":[{"shot":1}]}
+setup 直接查询 Shotcut MCP，只在用户要求时追加原生工具调用。工作台自动导出。
+body 是函数体，自己编写像素变换，最后 return。只接收 frame 和 t，省略 def 和 edit。
+禁止 import、文件、注释和额外操作。"""
+        else:
+            prompt += """\
+{"lines":["clips = shotcut('get_timeline')['clips']","def effect(frame, t):",
+"    h, w = frame.shape[:2]","    out = frame.copy()","    return out","edit('python_fx',shot=1)"]}
+在函数内自己编写画面变换。def 和 edit 顶格写。函数只接收 frame 和 t，禁止 import、
+文件、"""
+            prompt += "注释和额外操作。" if regions else "循环、注释和额外操作。"
+        binding = "targets" if mixed else "edit"
+        prompt += f"""t 是镜头内的秒数。返回 H×W×3 uint8 BGR 图像。
+严格按 OpenCV 通道顺序，索引 0 蓝，1 绿，2 红。纯红=(0,0,255)，纯蓝=(255,0,0)，
+黄=(0,255,255)。纯色直接赋值，不透明，不混合。左上角是原点，使用 out[y1:y2,x1:x2]，
+顶部从第 0 行开始，向下 y 增大。np.roll 的 axis=1 是水平，正数向右，负数向左。
+可用 np.arange, indices, where, roll, stack, sin, cos, zeros_like, ones, uint8, float32,
+cv2.circle, rectangle, line, cvtColor, Canny, dilate, GaussianBlur, remap, bitwise_not。
+图像掩码用二维 uint8 数组，直接 out[mask>0] = 颜色，形态学核用 np.ones((n,n), np.uint8)。
+每个要求只做一次。没有指定时间则处理整段。区间在 {binding} 中加 start_s 和 end_s（秒）
+或 first_frame 和 last_frame（从1起算，含末帧）。只返回代码行，最多 18 行。
+"""
+        if mixed:
+            prompt += """整段原生调整放在 setup 第二行。例如镜头1提亮10%时写
+shotcut('apply_filter',producer_id=clips[0]['producer_id'],filter_name='brightness',params={'level':1.1})
+音量用 filter_name='volume' 和 params={'level':分贝数}，降低使用负值。"""
+        if "通道" in brief:
+            prompt += "\nNumPy 调用必须带 np. 前缀，如 np.roll 和 np.uint8。无需转浮点。"
+        if re.search("左半边|右半边|从左|左侧|左端", brief):
+            prompt += (
+                "\n矩形左边界为零时使用 out[y1:y2, :x2]，右边界为画宽时用 out[y1:y2, x1:]。"
+                "保留原图的区域不要赋值。"
+            )
+        for color, bgr in BGR.items():
+            if f"纯{color}" in brief or f"亮{color}色" in brief:
+                prompt += f"\n{color}色像素直接赋值为 {bgr}。"
+        if growth := WIDTH_GROWTH.search(brief):
+            rate = float(growth[1]) / 100
+            prompt += (
+                f"\n以秒为单位，增加的像素宽度 x = min(w, int(w * t * {rate:g}))。"
+                "初始增量是零。左侧扩展使用 :x，右侧扩展使用 w-x:。"
+            )
+        if "加粗" in brief or "膨胀" in brief:
+            prompt += (
+                "\ncv2.dilate 的每一轮都会增加核宽减一的线宽。"
+                "要把单像素边缘加粗到 n 像素，用 n×n 核膨胀一次即可。"
+            )
+        if re.search("圆环|空心圆", brief):
+            prompt += (
+                "\nOpenCV 签名 cv2.circle(out, (cx,cy), radius, color, thickness)，"
+                "位置、半径、线宽均为整数像素，color 是三个 Python 整数组成的元组，"
+                "用一个正整数 thickness 绘制整条环形轮廓。只调用一次，圈内保留原图。"
+            )
+        if regions:
+            prompt += (
+                "\n可用一个 for i in range(N) 在各区域切片上操作，"
+                "N 必须是 1 至 64 的整数常量。np.roll 每次只接受一个整数偏移。"
+                "用户从 1 编号，i % 2 == 0 对应奇数条，索引 0 在内。"
+            )
+        if _requested(WARP, brief):
+            prompt += (
+                "\n逐行或逐像素调整坐标，禁止用循环、np.roll 和 np.indices。"
+                "直接用 x, y = np.meshgrid(np.arange(w, dtype=np.float32), "
+                "np.arange(h, dtype=np.float32))，x 是列，y 是行。计算目标位移 dx,dy。"
+                "逆向采样 return cv2.remap(frame, (x-dx).astype(np.float32), "
+                "(y-dy).astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)。"
+                "每个周期为 2*np.pi 弧度，频率要乘周期数。"
+            )
+        return prompt
+    interval = explicit_range(brief)
+    if interval and not interval[0] and not _requested(r"Shotcut\s*MCP", brief):
+        # A ripple delete spans the assembled timeline and may split several linked tracks.
+        return (
+            WRITE_INTRO
+            + EDIT_TOOLS
+            + "\nUse edit('remove_segment',start_s=...,end_s=...) once for the requested "
+            "timeline interval. Previous effects persist automatically. Only add other "
+            "operations if explicitly requested. Export is automatic."
+        )
+    if _requested(r"移到|移至|位置对调|交换.*镜头", brief) and _requested(r"Shotcut\s*MCP", brief):
+        return (
+            NATIVE
+            + """
+Return JSON with field lines, a list of Python statements, one per string.
+Always use zero-based indexing for clips. Move one clip with a single move_clip.
+The other clips shift automatically. Refresh clips after each move, then use the NEW IDs.
+For any consecutive pair starting at position k (one based), use clips[k-1] and clips[k].
+Example for moving the last clip to the beginning followed by an optional transition:
+{"lines":["clips = shotcut('get_timeline')['clips']",
+"shotcut('move_clip',producer_id=clips[-1]['producer_id'],to_position=1)",
+"clips = shotcut('get_timeline')['clips']",
+"a, b = clips[0]['producer_id'], clips[1]['producer_id']",
+"shotcut('set_transition',from_producer_id=a,to_producer_id=b,duration_s=0.5)"]}
+Adapt positions and duration. Include filters requested on the reordered clips before transitions.
+Only do requested edits. Do not use arrange. Host will export.
+"""
+        )
+    if (
+        _requested(r"Shotcut\s*MCP", brief)
+        or _requested(r"提亮|调亮|亮度|调暗|dB|音量|叠化|淡入|淡出", brief)
+    ) and not (
+        _requested(FRAME_REQUEST, brief)
+        or FRAMES.search(brief)
+        or (SECONDS.search(brief) and not interval)
+        or re.search(r"字幕|删除时间线|剪掉|重排后最|清除|取消", brief)
+    ):
+        return (
+            WRITE_INTRO
+            + NATIVE
+            + "先用 get_timeline，所有更改直接调用 shotcut。仅使用用户要求的操作。"
+        )
+    if (FRAMES.search(brief) or _requested(FRAME_REQUEST, brief)) and not _requested(
+        r"Shotcut\s*MCP|叠化|淡入|淡出|音量|dB", brief
+    ):
+        return (
+            WRITE_INTRO
+            + EDIT_TOOLS
+            + (
+                "\nUse edit for built-in frame effects. Frame numbers are one-based. "
+                "Do not change the soundtrack when keeping the original audio."
+            )
+            + PIXELS
+        )
+    return WRITE
+
 
 APPROVED = """
 The director already created and screened this film including the required duration and soundtrack.
@@ -726,13 +952,27 @@ def screen(
     frames = [op for op in effects.actions if isinstance(op, FrameAction)]
     if frames:
         samples = []
+        custom = isinstance(frames[0], PythonEffect)
         if (
-            len(effects.actions) == 1
+            (
+                len(effects.actions) == 1
+                or custom
+                and len(frames) == 1
+                and all(isinstance(op, (PythonEffect, Brightness, Gain)) for op in effects.actions)
+            )
             and len(timeline.video_tracks[0].segments) == 1
             and frames[0].tool not in {"speed", "reverse", "audio_gain"}
         ):
-            samples = witnesses(unfiltered, video, frames[0], timeline.frame_count, fps)
+            samples = witnesses(
+                unfiltered, video, frames[0], timeline.frame_count, fps, brief if custom else ""
+            )
+            if custom:
+                check_pixels(brief, samples)
         prompt = review_context(brief, effects.actions, samples)
+        if centers := exported.timeline.get("pixels"):
+            if _requested(CUSTOM, brief):
+                check_placement(brief, centers)
+            prompt += "\n特效单独改变的像素重心（左上为零，右下为一）" + str(centers)[:550]
         if exported.timeline.get("tracking"):
             tracks = exported.timeline["tracking"]
             # Compare a source frame with the same frame of the rendered
@@ -832,12 +1072,7 @@ def produce(
     feedback: list[str] = []
     with TemporaryDirectory(dir=root, prefix="program-") as tmp:
         previews = Previews(Path(tmp), store, None, None, None)
-        facts = authorized(
-            "inspect_clips",
-            snapshot.state_version,
-            Attempt(attempt=1),
-            partial(evidence, snapshot.state, previews),
-        )
+        facts = evidence(snapshot.state, previews)
         data: dict[str, Any] = {
             "brief": brief,
             "shots": facts,
@@ -871,6 +1106,7 @@ def produce(
             not sequence
             and not prepared
             and len(facts) > 1
+            and not _requested(r"Shotcut\s*MCP", brief)
             and re.search(
                 r"先.{1,160}(?:再|然后|接着)|\bfirst\b.{1,160}\bthen\b",
                 mask_quoted_text(brief),
@@ -936,7 +1172,6 @@ def produce(
         planned_story = first_story_program(data, len(facts))
         adjusted: str | None = None
         for turn in range(1, 4):
-            step = Attempt(attempt=turn)
             recovering = adjusted is not None
             try:
                 if adjusted:
@@ -959,11 +1194,35 @@ def produce(
                 elif sequence:
                     source = structured(llm, SequenceScript, SEQUENCE, data).code.strip()
                 else:
-                    source = structured(
-                        llm, Script, WRITE + (APPROVED if prepared else ""), data
-                    ).code.strip()
+                    prompt = author_prompt(brief) + (APPROVED if prepared else "")
+                    if _requested(CUSTOM, brief) and _requested(NATIVE_ADJUSTMENT, brief):
+                        source = structured(llm, EffectScript, prompt, data).code.strip()
+                    else:
+                        source = structured(llm, Script, prompt, data).code.strip()
                 data["previous_code"] = (effects.code if picture_order else source)[:1600]
-                proposal = execute(source, facts)
+                if re.search(r"\bshotcut\b", source):
+                    project = snapshot.state
+                    sources = {s.source_id: s for s in project.sources}
+                    cuts = [
+                        Cut(
+                            previews.source(sources[s.source_id]).local_path,
+                            s.source_start_us / 1e6,
+                            (s.source_start_us + s.source_duration_us) / 1e6,
+                        )
+                        for s in primary_segments(project)
+                    ]
+                    canvas = project.canvas
+                    proposal = execute_direct(
+                        source,
+                        facts,
+                        previews.work / f"native-{turn}",
+                        cuts,
+                        canvas.width,
+                        canvas.height,
+                        canvas.fps_num / canvas.fps_den,
+                    )
+                else:
+                    proposal = execute(source, facts)
                 check_intent(snapshot.state, proposal, brief, prepared, facts)
                 order = tuple(proposal.order or [])
                 if sequence and order in rejected:
@@ -979,12 +1238,7 @@ def produce(
                             f"请保持跨切点的连续对白顺序 {chain}。", code="program_continuity"
                         )
                 candidate = apply_program(snapshot, proposal)
-                review = authorized(
-                    "screen_program",
-                    snapshot.state_version,
-                    step,
-                    partial(screen, snapshot, candidate, previews, reviewer, brief, turn),
-                )
+                review = screen(snapshot, candidate, previews, reviewer, brief, turn)
                 if isinstance(review, Reselect):
                     adjusted = corrected_program(proposal, review.box)
                     feedback.append(review.observation)

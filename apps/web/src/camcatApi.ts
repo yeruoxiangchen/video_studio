@@ -145,6 +145,7 @@ export type EditingState = EditingProjectV2 & {
     source_segments?: Array<Record<string, unknown>>;
     code_revision?: {
       source: string;
+      shotcut_calls?: string[];
       backend: "shotcut" | "remotion";
       attempts: number;
       feedback: string[];

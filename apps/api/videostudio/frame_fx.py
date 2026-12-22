@@ -3,13 +3,14 @@
 import asyncio
 import json
 import os
+import sys
 from collections.abc import Sequence
-from contextlib import suppress
+from contextlib import AsyncExitStack, ExitStack, suppress
 from pathlib import Path
 
 import cv2
 import numpy as np
-from camcat.domain.frame_effect import FrameAction, Layer, Tracked
+from camcat.domain.frame_effect import FrameAction, Layer, PythonEffect, Tracked
 from camcat.rendering.fingerprint import probe_json
 
 from videostudio.frame_graph import Graph
@@ -95,6 +96,145 @@ async def mask_video(root: Path, clip: Span, graph: Graph, path: Path) -> None:
         await terminate(decoder)
 
 
+async def encode(
+    root: Path,
+    clip: Span,
+    inputs: list[str],
+    selected: list[FrameAction],
+    graph: Graph,
+    matte: int,
+    out: Path,
+) -> list[dict[str, float]]:
+    """Stream full frames over bounded OS pipes. Audio stays on the original FFmpeg graph."""
+    kernels = [a for a in selected if isinstance(a, PythonEffect)]
+    regular = [a for a in selected if not isinstance(a, PythonEffect)]
+    pixels = 0
+    centers: list[dict[str, float]] = []
+    stdin = asyncio.subprocess.DEVNULL
+    async with AsyncExitStack() as jobs:
+        with ExitStack() as pipes:
+            if kernels:
+                if graph.width * graph.height > 4096 * 2160 or graph.count > 9000:
+                    raise ValueError("逐帧 Python 特效每镜头最多 4K、9000 帧。")
+                decoder_in, decoder_out = os.pipe()
+                pipes.callback(os.close, decoder_in)
+                pipes.callback(os.close, decoder_out)
+                stdin, processed = os.pipe()
+                pipes.callback(os.close, stdin)
+                pipes.callback(os.close, processed)
+                decoder = await asyncio.create_subprocess_exec(
+                    *FFMPEG,
+                    *input_args(root, clip),
+                    "-an",
+                    "-filter_threads",
+                    "2",
+                    "-vf",
+                    f"{graph.grid},{graph.canvas},format=bgr24",
+                    "-threads",
+                    "1",
+                    "-r",
+                    str(graph.fps),
+                    "-frames:v",
+                    str(graph.count),
+                    "-f",
+                    "rawvideo",
+                    "-",
+                    stdout=decoder_out,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                jobs.push_async_callback(terminate, decoder)
+                worker = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-u",
+                    str(Path(__file__).with_name("pixel_worker.py")),
+                    str(decoder_in),
+                    pass_fds=(decoder_in,),
+                    cwd=root,
+                    env={
+                        "OPENBLAS_NUM_THREADS": "1",
+                        "OMP_NUM_THREADS": "1",
+                        "MKL_NUM_THREADS": "1",
+                        "OPENCV_FOR_THREADS_NUM": "1",
+                        "OPENCV_OPENCL_RUNTIME": "disabled",
+                    },
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=processed,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                jobs.push_async_callback(terminate, worker)
+                payload = json.dumps(
+                    dict(
+                        width=graph.width,
+                        height=graph.height,
+                        fps=graph.fps,
+                        count=graph.count,
+                        effects=[(*a.bounds(graph.count, graph.fps), a.code) for a in kernels],
+                    )
+                ).encode()
+                pixels = inputs.count("-i")
+                inputs.extend(
+                    [
+                        "-f",
+                        "rawvideo",
+                        "-pixel_format",
+                        "bgr24",
+                        "-video_size",
+                        f"{graph.width}x{graph.height}",
+                        "-framerate",
+                        str(graph.fps),
+                        "-i",
+                        "pipe:0",
+                    ]
+                )
+            args = graph.build(regular, matte, pixels)
+            proc = await asyncio.create_subprocess_exec(
+                *FFMPEG,
+                *inputs,
+                *args,
+                "-c:v",
+                "libx264",
+                "-threads",
+                "2",
+                "-crf",
+                "13",
+                "-preset",
+                "veryfast",
+                "-pix_fmt",
+                "yuv420p",
+                "-r",
+                str(graph.fps),
+                "-movflags",
+                "+faststart",
+                str(out),
+                stdin=stdin,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            jobs.push_async_callback(terminate, proc)
+        # The parent has closed both ends of both pipes. A failed stage now signals EOF/EPIPE.
+        if kernels:
+            try:
+                async with asyncio.timeout(150):
+                    (_, message), (_, err), status = await asyncio.gather(
+                        worker.communicate(payload), proc.communicate(), decoder.wait()
+                    )
+            except TimeoutError as exc:
+                raise ValueError("Python 特效执行超时，请减少逐帧计算量。") from exc
+            if worker.returncode:
+                reason = message.decode(errors="replace")[-360:] or f"exit {worker.returncode}"
+                raise ValueError(f"Python effect 执行失败。{reason}")
+            if status:
+                raise ValueError("Python 特效输入解码失败。")
+            centers = json.loads(message.rsplit(b"centers=", 1)[-1])
+        else:
+            _, err = await proc.communicate()
+        if proc.returncode:
+            detail = err.decode(errors="replace").replace(str(root), ".")[-360:]
+            raise ValueError(f"镜头 {selected[0].shot} 的 FFmpeg 处理失败。{detail}")
+    return centers
+
+
 async def materialize(
     root: Path,
     spans: list[Span],
@@ -114,6 +254,7 @@ async def materialize(
         raise ValueError("找不到图层素材，请检查镜头编号。")
     result: list[Span] = []
     mapping = {}
+    pixels: list[dict[str, float]] = []
     for shot, clip in enumerate(spans, 1):
         if shot in donors:
             continue
@@ -158,35 +299,8 @@ async def materialize(
                         str(mask),
                     ]
                 )
-            args = graph.build(selected, len(layers) + 1)
-            proc = await asyncio.create_subprocess_exec(
-                *FFMPEG,
-                *inputs,
-                *args,
-                "-c:v",
-                "libx264",
-                "-threads",
-                "2",
-                "-crf",
-                "13",
-                "-preset",
-                "veryfast",
-                "-pix_fmt",
-                "yuv420p",
-                "-r",
-                str(fps),
-                "-movflags",
-                "+faststart",
-                str(out),
-                stderr=asyncio.subprocess.PIPE,
-            )
-            try:
-                _, err = await proc.communicate()
-                if proc.returncode:
-                    detail = err.decode(errors="replace").replace(str(root), ".")[-360:]
-                    raise ValueError(f"镜头 {shot} 的 FFmpeg 处理失败。{detail}")
-            finally:
-                await terminate(proc)
+            centers = await encode(root, clip, inputs, selected, graph, len(layers) + 1, out)
+            pixels.extend({"shot": shot, **c} for c in centers)
         finally:
             mask.unlink(missing_ok=True)
         streams = (await asyncio.to_thread(probe_json, out))["streams"]
@@ -201,6 +315,7 @@ async def materialize(
         "actions": [a.model_dump(exclude_none=True) for a in actions],
         "output_shots": mapping,
         "tracking": list(masks.receipts.values()),
+        "pixels": pixels,
     }
     (root / "frame-effects.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2))
     return result, mapping

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import Literal
 from uuid import uuid4
@@ -20,12 +20,13 @@ from camcat.domain.frame_effect import Box, Layer, Window
 from camcat.domain.project import EditingProjectV2, StrictModel, VideoTrack
 from camcat.domain.reducer import reduce_commands
 from camcat.domain.shotcut import Action, Blend, CodeRevision, Drop, Fade, Plan, Title
+from camcat.resolve.context import ResolveError
 from camcat.schemas import EditingSessionResponse
 from camcat.timeline.validator import content_hash
 
 from videostudio.delivery import authorized
 from videostudio.edit import micros, trim
-from videostudio.live import execute_edits
+from videostudio.live import PendingEdit, execute_edits
 from videostudio.program import Proposal
 
 
@@ -34,6 +35,7 @@ class Candidate:
     state: EditingProjectV2
     commands: list[DomainEditCommand]
     effects: Plan
+    shotcut_calls: list[str] = field(default_factory=list)
 
 
 class Order(StrictModel):
@@ -67,6 +69,7 @@ def remember(
             timeline_hash=binding(candidate.state),
             feedback=feedback,
             attempts=attempts,
+            shotcut_calls=candidate.shotcut_calls,
         )
     )
 
@@ -241,17 +244,34 @@ def apply_program(base: EditingSessionResponse, proposal: Proposal) -> Candidate
     commands: list[DomainEditCommand] = []
     if proposal.order and proposal.order != list(range(1, len(primary_segments(project)) + 1)):
         order = proposal.order
-        commands = authorized(
-            "arrange_clips",
-            base.state_version,
-            Order(numbers=order),
-            partial(_arrange, project, order),
-        )
+        if proposal.shotcut_calls:
+            commands = _arrange(project, order)
+        else:
+            commands = authorized(
+                "arrange_clips",
+                base.state_version,
+                Order(numbers=order),
+                partial(_arrange, project, order),
+            )
         if commands:
             project = reduce_commands(project, commands).project
     if proposal.edits:
-        edits = execute_edits(base.model_copy(update={"state": project}), actions=proposal.edits)
+        snapshot = base.model_copy(update={"state": project})
+        if "trim_clip" in proposal.shotcut_calls and len(proposal.edits) == 1:
+            # The external trim already ran. Mirror its receipt into the versioned draft.
+            change = proposal.edits[0]
+            pending = PendingEdit(snapshot)
+            try:
+                command = trim(snapshot, change["shot"], change["start_s"], change["end_s"])
+                pending.commit(snapshot, "cut_clip", [command])
+            except ResolveError as exc:
+                raise AgentInputError(str(exc), code=exc.code) from exc
+            edits = pending.commands
+        else:
+            edits = execute_edits(snapshot, actions=proposal.edits)
         if edits:
             project = reduce_commands(project, edits).project
             commands.extend(edits)
-    return Candidate(project, commands, _merge(base.state, project, proposal, commands))
+    return Candidate(
+        project, commands, _merge(base.state, project, proposal, commands), proposal.shotcut_calls
+    )

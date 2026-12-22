@@ -10809,6 +10809,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/AudioGain"
+                },
+                {
+                  "$ref": "#/components/schemas/PythonEffect"
                 }
               ],
               "discriminator": {
@@ -10836,6 +10839,7 @@
                   "mosaic": "#/components/schemas/Region",
                   "move_clip": "#/components/schemas/Move",
                   "pip": "#/components/schemas/Layer",
+                  "python_fx": "#/components/schemas/PythonEffect",
                   "remove_clip": "#/components/schemas/Remove",
                   "remove_segment": "#/components/schemas/Drop",
                   "reverse": "#/components/schemas/Look",
@@ -10901,6 +10905,87 @@
           "updated_at"
         ],
         "title": "ProjectResponse"
+      },
+      "PythonEffect": {
+        "properties": {
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "first_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Frame"
+          },
+          "last_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Frame"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "tool": {
+            "type": "string",
+            "const": "python_fx",
+            "title": "Tool"
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "shot",
+          "tool",
+          "code"
+        ],
+        "title": "PythonEffect"
       },
       "RankedSegmentResponse": {
         "properties": {

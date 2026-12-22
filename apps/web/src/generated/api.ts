@@ -403,7 +403,7 @@ export type PageResponse = {
 };
 
 export type Plan = {
-  "actions": Array<Trim | Drop | Split | Remove | Move | Blend | Fade | Brightness | Gain | Crop | Title | Look | Grade | Region | Tracked | Zoom | Rotate | Layer | Speed | AudioGain>;
+  "actions": Array<Trim | Drop | Split | Remove | Move | Blend | Fade | Brightness | Gain | Crop | Title | Look | Grade | Region | Tracked | Zoom | Rotate | Layer | Speed | AudioGain | PythonEffect>;
 };
 
 export type ProjectResponse = {
@@ -411,6 +411,16 @@ export type ProjectResponse = {
   "name": string;
   "created_at": string;
   "updated_at": string;
+};
+
+export type PythonEffect = {
+  "shot": number;
+  "first_frame"?: number | null;
+  "last_frame"?: number | null;
+  "start_s"?: number | null;
+  "end_s"?: number | null;
+  "tool": "python_fx";
+  "code": string;
 };
 
 export type RankedSegmentResponse = {

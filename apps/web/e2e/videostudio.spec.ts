@@ -102,6 +102,33 @@ test("Code Agent reviews a program and publishes a Remotion project", async ({pa
   expect(files).toContain("edit.mlt");
 });
 
+test("Code Agent directly edits Shotcut and writes a moving pixel effect", async ({page, request}, info) => {
+  test.skip(!media || process.env.VIDEOSTUDIO_CODE_TEST !== "1");
+  await enterUploadedProject(page, request);
+  await page.getByRole("button", { name: "编程剪辑", exact: true }).click();
+  const data = await edit(page, request,
+    "直接调用 Shotcut MCP，给第一个镜头整体提亮 10%。再自定义逐帧特效，在这个镜头顶部画一条纯红色进度条，高度是画面的 10%，宽度从左端起每秒增加画宽的 20%，其余画面保持原样。");
+  const revision = data.session.state.metadata.code_revision;
+  expect(revision.shotcut_calls).toEqual(expect.arrayContaining(["get_timeline","apply_filter"]));
+  expect(data.tools).toEqual(expect.arrayContaining(["get_timeline","apply_filter"]));
+  expect(revision.source).toContain("def effect");
+  expect(revision.effects.actions.map((a: {tool:string}) => a.tool)).toContain("python_fx");
+  await page.getByText("剪辑程序与审片记录").click();
+  await expect(page.getByLabel("Shotcut MCP 调用记录")).toContainText("apply_filter");
+  const output = info.outputPath("progress.mp4");
+  await checkRender(page, request, data.render_job_id, output);
+  for (const t of [1,3]) {
+    const rgb = execFileSync("ffmpeg", ["-v","error","-ss",String(t),"-i",output,
+      "-vf","scale=100:100","-frames:v","1","-pix_fmt","rgb24","-f","rawvideo","-"]);
+    let red = 0;
+    for (let x=0; x<100; x++) {
+      const offset = (500+x)*3;
+      if (rgb[offset]>190 && rgb[offset+1]<80 && rgb[offset+2]<80) red++;
+    }
+    expect(Math.abs(red-20*t)).toBeLessThan(5);
+  }
+});
+
 test("Shotcut edits the upload through the external MCP and returns an editable project", async ({page, request}, info) => {
   test.skip(!media || process.env.VIDEOSTUDIO_SHOTCUT_TEST !== "1");
   await enterUploadedProject(page, request);

@@ -12,7 +12,8 @@ import shutil
 import subprocess
 import sys
 import zipfile
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -306,16 +307,12 @@ def translate(action: Action, timeline: dict[str, Any], fps: float) -> tuple[str
     return action.tool, p
 
 
-async def execute(
-    root: Path,
-    spans: list[tuple[str, float, float]],
-    plan: Plan,
-    width: int,
-    height: int,
-    fps: float,
-    tools: list[str],
-    masks: MaskStore,
-) -> dict[str, Any]:
+type Call = Callable[..., Awaitable[dict[str, Any]]]
+
+
+@asynccontextmanager
+async def session(root: Path, tools: list[str]) -> AsyncIterator[Call]:
+    """One real stdio MCP connection per project. Close both transports before re-raising."""
     env = {
         k: os.environ[k]
         for k in (
@@ -357,57 +354,91 @@ async def execute(
             tools.append(tool)
             return data
 
+        try:
+            yield call
+        except Exception as exc:
+            error = exc
+        else:
+            return
+    raise error
+
+
+async def execute(
+    root: Path,
+    spans: list[tuple[str, float, float]],
+    plan: Plan,
+    width: int,
+    height: int,
+    fps: float,
+    tools: list[str],
+    masks: MaskStore,
+) -> dict[str, Any]:
+    async with session(root, tools) as call:
+
         async def create(items: list[tuple[str, float, float]]) -> dict[str, Any]:
             await call("create_project", width=width, height=height, fps=fps)
             for path, start, end in items:
                 await call("add_clip", clip_path=path, in_s=start, out_s=end)
             return await call("get_timeline")
 
-        try:
-            actions = plan.actions
-            frame_ops = [a for a in actions if isinstance(a, FrameAction)]
-            if frame_ops:
-                from videostudio.frame_fx import materialize
+        actions = plan.actions
+        frame_ops = [a for a in actions if isinstance(a, FrameAction)]
+        if frame_ops:
+            from videostudio.frame_fx import materialize
 
-                structural = (Trim, Drop, Split, Remove, Move)
-                cuts = [a for a in actions if isinstance(a, structural)]
-                if cuts:
-                    if actions[: len(cuts)] != cuts:
-                        raise ValueError("逐帧处理前请先完成所有剪切和重排。")
-                    timeline = await create(spans)
-                    for cut in cuts:
-                        tool, args = translate(cut, timeline, fps)
-                        await call(tool, **args)
-                        timeline = await call("get_timeline")
-                    allowed = {s[0] for s in spans}
-                    spans = [(c["clip_path"], c["in_s"], c["out_s"]) for c in timeline["clips"]]
-                    if any(s[0] not in allowed for s in spans):
-                        raise ValueError("Shotcut 引用了未知素材。")
-                spans, mapping = await materialize(
-                    root, spans, frame_ops, width, height, fps, masks
-                )
-                actions = []
-                for item in plan.actions:
-                    if isinstance(item, (Window, Trim, Drop, Split, Remove, Move)):
-                        continue
-                    if not isinstance(item, Title):
-                        if item.shot not in mapping:
-                            raise ValueError("镜头编号超出范围。")
-                        item = item.model_copy(update={"shot": mapping[item.shot]})
-                    actions.append(item)
-            timeline = await create(spans)
-            for action in actions:
-                tool, arguments = translate(action, timeline, fps)
-                if isinstance(action, Title):
-                    arguments["font_size"] = min(220, max(18, round(height * 0.063)))
-                await call(tool, **arguments)
-                timeline = await call("get_timeline")
-            await call("render", output_path="output.mp4", preset="mp4-project")
-            return timeline
-        except Exception as exc:
-            # Propagate the original error after the MCP transports have closed.
-            error = exc
-    raise error
+            structural = (Trim, Drop, Split, Remove, Move)
+            cuts = [a for a in actions if isinstance(a, structural)]
+            if cuts:
+                if actions[: len(cuts)] != cuts:
+                    raise ValueError("逐帧处理前请先完成所有剪切和重排。")
+                timeline = await create(spans)
+                for cut in cuts:
+                    tool, args = translate(cut, timeline, fps)
+                    await call(tool, **args)
+                    timeline = await call("get_timeline")
+                allowed = {s[0] for s in spans}
+                spans = [(c["clip_path"], c["in_s"], c["out_s"]) for c in timeline["clips"]]
+                if any(s[0] not in allowed for s in spans):
+                    raise ValueError("Shotcut 引用了未知素材。")
+            spans, mapping = await materialize(root, spans, frame_ops, width, height, fps, masks)
+            actions = []
+            for item in plan.actions:
+                if isinstance(item, (Window, Trim, Drop, Split, Remove, Move)):
+                    continue
+                if not isinstance(item, Title):
+                    if item.shot not in mapping:
+                        raise ValueError("镜头编号超出范围。")
+                    item = item.model_copy(update={"shot": mapping[item.shot]})
+                actions.append(item)
+        timeline = await create(spans)
+        for action in actions:
+            tool, arguments = translate(action, timeline, fps)
+            if isinstance(action, Title):
+                arguments["font_size"] = min(220, max(18, round(height * 0.063)))
+            await call(tool, **arguments)
+            timeline = await call("get_timeline")
+        await call("render", output_path="output.mp4", preset="mp4-project")
+        return timeline
+
+
+def stage(root: Path, cuts: list[Cut]) -> tuple[list[tuple[str, float, float]], dict[Path, str]]:
+    media = root / "media"
+    media.mkdir(parents=True, exist_ok=False)
+    lookup: dict[Path, str] = {}
+    spans = []
+    for cut in cuts:
+        src = cut.path.resolve(strict=True)
+        if not 0 <= cut.start < cut.end or not math.isfinite(cut.end):
+            raise ValueError("输入范围无效。")
+        if src not in lookup:
+            name = f"media/clip-{len(lookup) + 1:03d}.mp4"
+            lookup[src] = name
+            try:
+                os.link(src, root / name)
+            except OSError:
+                shutil.copyfile(src, root / name)
+        spans.append((lookup[src], cut.start, cut.end))
+    return spans, lookup
 
 
 def render(
@@ -429,22 +460,7 @@ def render(
     if not shutil.which(os.environ.get("VIDEOSTUDIO_MELT_BIN", "melt")):
         raise RuntimeError("找不到 MLT 的 melt，请安装或配置 VIDEOSTUDIO_MELT_BIN。")
     root = root.resolve()
-    media = root / "media"
-    media.mkdir(parents=True, exist_ok=False)
-    lookup: dict[Path, str] = {}
-    spans = []
-    for cut in cuts:
-        src = cut.path.resolve(strict=True)
-        if not 0 <= cut.start < cut.end or not math.isfinite(cut.end):
-            raise ValueError("输入范围无效。")
-        if src not in lookup:
-            name = f"media/clip-{len(lookup) + 1:03d}.mp4"
-            lookup[src] = name
-            try:
-                os.link(src, root / name)
-            except OSError:
-                shutil.copyfile(src, root / name)
-        spans.append((lookup[src], cut.start, cut.end))
+    spans, lookup = stage(root, cuts)
     tools: list[str] = []
 
     async def run() -> dict[str, Any]:
@@ -511,12 +527,12 @@ def render(
         if receipt.is_file():
             z.write(receipt, receipt.name)
             evidence = json.loads(receipt.read_text())
-            for key in ("tracking", "feedback"):
+            for key in ("tracking", "feedback", "pixels"):
                 if evidence.get(key):
                     timeline[key] = evidence[key]
         for name in [
             *lookup.values(),
-            *(p.relative_to(root).as_posix() for p in sorted(media.glob("fx-*.mp4"))),
+            *(p.relative_to(root).as_posix() for p in sorted((root / "media").glob("fx-*.mp4"))),
         ]:
             if name in used:
                 z.write(root / name, name)

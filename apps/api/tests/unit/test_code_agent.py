@@ -14,6 +14,14 @@ def test_entry_and_output_selection():
     assert code_request("加上标题「编程剪辑」") is None
 
 
+def test_ripple_delete_is_presented_as_a_timeline_edit_not_a_native_tool():
+    from videostudio.code_run import author_prompt
+
+    prompt = author_prompt("删除时间线第1秒到第2秒，其他画面沿用上次调色，导出成片。")
+    assert "edit('remove_segment'" in prompt
+    assert "shotcut('remove_clip'" not in prompt
+
+
 def test_real_program_branches_on_frame_evidence_and_selects_order():
     from videostudio.program import execute
 
@@ -216,6 +224,8 @@ def test_director_and_revision_are_distinct_routes():
     pool = blank.model_copy(update={"sources": base.sources})
     assert needs_film(pool, "自动创作三段短片，缺少雪景就生成", False)
     assert not needs_film(pool, "将上传文件按故事顺序排列", False)
+    assert not needs_film(pool, "做一个逐渐分离的红蓝重影，红色通道右移。导出视频。", False)
+    assert needs_film(pool, "创作一个滑雪短片，生成缺失镜头，然后加上自定义特效。", False)
 
 
 def test_reviewed_revision_queues_the_bound_renderer_on_manual_export():

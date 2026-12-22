@@ -159,3 +159,4 @@ class CodeRevision(StrictModel):
     timeline_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     feedback: list[str] = Field(max_length=5)
     attempts: int = Field(ge=1, le=5)
+    shotcut_calls: list[str] = Field(default_factory=list, max_length=64)

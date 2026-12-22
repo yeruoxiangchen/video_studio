@@ -251,8 +251,10 @@ class Graph:
             raise ValueError("指定的镜头没有音频，无法调整音量。")
         self.count += middle - (j - i)
 
-    def build(self, actions: Sequence[FrameAction], matte: int) -> list[str]:
-        self.v = self.pipe("[0:v:0]", self.grid + "," + self.canvas)
+    def build(self, actions: Sequence[FrameAction], matte: int, pixels: int = 0) -> list[str]:
+        self.v = self.pipe(
+            f"[{pixels}:v:0]", "format=yuv420p" if pixels else self.grid + "," + self.canvas
+        )
         if self.audio:
             self.a = self.pipe(
                 "[0:a:0]",
