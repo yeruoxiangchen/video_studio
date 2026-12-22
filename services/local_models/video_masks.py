@@ -21,7 +21,13 @@ from transformers import (
 )
 
 from .reidentify import IdentityReview, PatchEncoder
-from .subject_choice import choose, grounding_phrase, subject_extent
+from .subject_choice import (
+    choose,
+    clothing_conflict,
+    detection_label,
+    grounding_phrase,
+    subject_extent,
+)
 
 
 class Selection(BaseModel):
@@ -61,7 +67,8 @@ class Detector:
         # action clause. SigLIP still scores each crop with the full request.
         target = query.target.strip().lower().rstrip(".")
         prompt = grounding_phrase(target)
-        inputs = self.processor(images=rgb, text=prompt + ".", return_tensors="pt").to(self.device)
+        label = detection_label(prompt)
+        inputs = self.processor(images=rgb, text=label + ".", return_tensors="pt").to(self.device)
         outputs = self.model(**inputs)
         hits = self.processor.post_process_grounded_object_detection(
             outputs, inputs.input_ids, threshold=0.14, text_threshold=0.22, target_sizes=[(h, w)]
@@ -80,6 +87,13 @@ class Detector:
             return None
         boxes = boxes[ids]
         images = [rgb[y:b, x:r] for x, y, r, b in boxes.astype(int)]
+        if reference is None and label != prompt:
+            keep = [i for i, crop in enumerate(images) if not clothing_conflict(target, crop)]
+            if not keep:
+                return None
+            images = [images[i] for i in keep]
+            ids = [ids[i] for i in keep]
+            boxes = boxes[keep]
         phrases = [f"a photo of a {query.target}.", query.target]
         if prompt != target:
             phrases.extend([f"a photo of a {prompt}.", prompt])

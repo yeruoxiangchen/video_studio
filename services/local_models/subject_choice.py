@@ -80,3 +80,53 @@ def choose(
     if similarities is None and logits[best] < -7:
         return None
     return best
+
+
+# OpenCV hue bins, with a tolerance for lighting and compression. Only reject
+# strong contradictory evidence. A grey crop is not evidence for another color.
+_HUES = {
+    "red": (0, 11),
+    "orange": (15, 12),
+    "yellow": (30, 12),
+    "green": (65, 26),
+    "blue": (112, 22),
+    "purple": (144, 18),
+    "pink": (164, 16),
+}
+
+
+def detection_label(phrase: str) -> str:
+    """Use person boxes for a person in a garment, keeping the full phrase for SigLIP."""
+    person = r"(?:person|customer|worker|man|woman|pedestrian|shopper)"
+    item = r"(?:jacket|coat|shirt|t-shirt|vest|sweater|hoodie|top|dress)"
+    desc = r"(?:(?:light|dark|bright) )?(?:" + "|".join(_HUES) + r") (?:safety )?" + item
+    if re.fullmatch(
+        rf"(?:(?:a|the) )?(?:{person} (?:wearing|in) (?:an? )?{desc}|{desc} {person})", phrase, re.I
+    ):
+        return "person"
+    return phrase
+
+
+def clothing_conflict(phrase: str, rgb: np.ndarray) -> bool:
+    """A brightly colored torso can contradict an otherwise plausible first detection."""
+    import cv2
+
+    text = phrase.casefold()
+    colors = re.findall(r"\b(" + "|".join(_HUES) + r")\b", text)
+    if len(colors) != 1 or not re.search(
+        rf"\b{colors[0]} (?:safety |winter |long |short )?"
+        r"(?:shirt|t-shirt|jacket|vest|coat|hoodie|sweater|top|dress)\b",
+        text,
+    ):
+        return False
+    h, w = rgb.shape[:2]
+    if min(h, w) < 15:
+        return False
+    patch = rgb[h // 5 : 3 * h // 5, w // 5 : 4 * w // 5]
+    hue, sat, val = cv2.split(cv2.cvtColor(patch, cv2.COLOR_RGB2HSV))
+    visible = (sat >= 65) & (val >= 48)
+    if visible.mean() < 0.22:
+        return False
+    center, tolerance = _HUES[colors[0]]
+    delta = np.abs(hue[visible].astype(np.int16) - center)
+    return bool((np.minimum(delta, 180 - delta) <= tolerance).mean() < 0.08)

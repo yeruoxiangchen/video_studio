@@ -43,7 +43,9 @@ def frame_arguments(brief: str) -> dict[str, int | float]:
     matches = []
     for clause, _ in instruction_clauses(brief):
         for match in FRAMES.finditer(clause):
-            if not negated_prefix(clause[: match.start()]):
+            if not negated_prefix(clause[: match.start()]) and not re.match(
+                r"\s*(?:起算|开始计数|开始编号|为起点)", clause[match.end() :]
+            ):
                 matches.append((match, clause))
     if len(matches) != 1:
         return {}

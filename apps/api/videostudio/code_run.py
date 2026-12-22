@@ -65,14 +65,26 @@ from videostudio.frame_review import (
     WIDTH_GROWTH,
     check_pixels,
     check_placement,
+    mono_evidence,
     review_context,
     witnesses,
 )
 from videostudio.preview import Previews
 from videostudio.program import Proposal, execute
+from videostudio.program_guidance import (
+    band_program,
+    black_cut,
+    move_program,
+    scoped_program,
+    subject_tool,
+)
 from videostudio.shotcut import Cut, explicit_range, render
 from videostudio.sound import Levels, read_levels
 from videostudio.subject_review import Reselect, audit_selection, corrected_program
+
+
+class SubjectDescription(StrictModel):
+    target: str = Field(min_length=2, max_length=80)
 
 
 class Script(StrictModel):
@@ -966,9 +978,11 @@ def screen(
             samples = witnesses(
                 unfiltered, video, frames[0], timeline.frame_count, fps, brief if custom else ""
             )
-            if custom:
+            if custom or frames[0].tool in ("mono", "track_pop", "background_gray"):
                 check_pixels(brief, samples)
         prompt = review_context(brief, effects.actions, samples)
+        if len(effects.actions) == 1 and samples:
+            prompt += mono_evidence(frames[0], samples, timeline.frame_count, fps)
         if centers := exported.timeline.get("pixels"):
             if _requested(CUSTOM, brief):
                 check_placement(brief, centers)
@@ -1169,13 +1183,46 @@ def produce(
                     if exc.error_code not in {"storyboard_options", "storyboard_unmatched"}:
                         raise
                     data["selection_warning"] = str(exc)
+        literal = None
+        subject = None
+        if not prepared and not sequence and not old:
+            if len(facts) == 1:
+                literal = scoped_program(brief) or band_program(brief)
+                subject = subject_tool(brief)
+                segment = primary_segments(snapshot.state)[0]
+                if segment.speed == 1 and segment.timeline_start_us == 0 and "黑" in brief:
+                    src = next(
+                        s for s in snapshot.state.sources if s.source_id == segment.source_id
+                    )
+                    removal = black_cut(
+                        brief,
+                        previews.source(src).local_path,
+                        segment.source_start_us / 1e6,
+                        segment.source_duration_us / 1e6,
+                    )
+                    if removal:
+                        literal = f"edit('remove_segment',start_s={removal[0]},end_s={removal[1]})"
+            else:
+                literal = move_program(brief, len(facts))
         planned_story = first_story_program(data, len(facts))
         adjusted: str | None = None
-        for turn in range(1, 4):
+        for turn in range(1, 2 if literal else 4):
             recovering = adjusted is not None
             try:
                 if adjusted:
                     source, adjusted = adjusted, None
+                elif literal:
+                    source = literal
+                elif subject:
+                    person = structured(
+                        llm,
+                        SubjectDescription,
+                        "Extract only the matching person in a short singular English phrase. "
+                        "Use person wearing ... for clothes. Keep the specified color. "
+                        "Never infer gender, appearance, position or any unmentioned detail.",
+                        {"request": brief, "feedback": data.get("repair", "")},
+                    )
+                    source = f"edit('{subject}',shot=1,target={person.target!r})"
                 elif planned_story and turn == 1:
                     source = planned_story
                 elif picture_order:
@@ -1273,5 +1320,5 @@ def produce(
                 )
             data["repair"] = feedback[-1]
     raise AgentInputError(
-        f"三次尝试仍未通过，保留原版本。{feedback[-1][:240]}", code="program_rejected"
+        f"第 {turn} 次尝试未通过，保留原版本。{feedback[-1][:240]}", code="program_rejected"
     )

@@ -76,6 +76,19 @@ def check_pixels(brief: str, samples: list[dict[str, float]]) -> None:
     """Only contradict the reviewer with unambiguous measurements."""
     if not samples or re.search("不要|去掉|移除|消除|取消|去除", brief):
         return
+    if re.search("黑白|去色|保留原色", brief) and not re.search(
+        "纯白|纯黑|闪白|曝光|亮度|遮罩|掩膜|反色|淡入|淡出", brief
+    ):
+        valid = [s for s in samples if "luma_error" in s]
+        if (
+            valid
+            and sum(s["luma_error"] > 0.25 and s["clipped_increase"] > 0.75 for s in valid)
+            > len(valid) / 2
+        ):
+            raise AgentInputError(
+                "改色导致大面积亮度丢失。请保留原图明暗，主体保色请使用 track_pop。",
+                code="program_luma_loss",
+            )
     for parity, direction in ROW_SHIFT.findall(brief):
         key = parity + "dx"
         sign = 1 if direction == "右" else -1
@@ -117,6 +130,15 @@ def compare_frames(before: np.ndarray, after: np.ndarray) -> dict[str, float]:
         gray = cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY)
         metrics[f"brightness_{key}"] = round(float(gray.mean()), 2)
         metrics[f"color_{key}"] = round(float(np.ptp(picture, axis=2).mean()), 2)
+    x, y = (cv2.cvtColor(p, cv2.COLOR_BGR2GRAY) for p in (before, after))
+    metrics["luma_error"] = round(float(cv2.absdiff(x, y).mean()) / 255, 4)
+    metrics["clipped_increase"] = round(
+        max(
+            float((y > 247).mean() - (x > 247).mean()),
+            float((y < 8).mean() - (x < 8).mean()),
+        ),
+        4,
+    )
     metrics["mean_absolute_change"] = round(float(cv2.absdiff(before, after).mean()), 2)
     return metrics
 
@@ -206,4 +228,28 @@ def review_context(brief: str, actions: Sequence[Action], samples: list[dict[str
             {"用户原话": brief[:2400], "已执行操作": effects, "画面实测": aligned},
             ensure_ascii=False,
         )
+    )
+
+
+def mono_evidence(op: FrameAction, samples: list[dict[str, float]], count: int, fps: float) -> str:
+    """Treat adjacent untouched frames as controls, never as failed grayscale samples."""
+    if op.tool != "mono":
+        return ""
+    start, stop = op.bounds(count, fps)
+    required = {
+        i + 1 for i in (start - 1, start, (start + stop - 1) // 2, stop - 1, stop) if 0 <= i < count
+    }
+    if {s["frame"] for s in samples} != required:
+        return ""
+    inside = [s for s in samples if start < s["frame"] <= stop]
+    outside = [s for s in samples if s not in inside]
+    if any(s["color_after"] > 8 for s in inside):
+        raise AgentInputError("要求灰度的区间仍有显著色彩。", code="program_mono")
+    if any(s["luma_error"] > 0.05 for s in inside) or any(
+        s["mean_absolute_change"] > 10 for s in outside
+    ):
+        return ""
+    return (
+        f"逐帧核验结果：第 {start + 1} 至 {stop} 帧（两端均含）的采样点均为灰度，且亮度已保留。"
+        "区间外的相邻采样帧应保持原样，已通过核对。无需再推断时间或颜色，仅检查其他可见损坏。"
     )
