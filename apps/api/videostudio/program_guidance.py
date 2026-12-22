@@ -1,5 +1,6 @@
 """Compile fully specified literals only. The normal writer handles open-ended edits."""
 
+import ast
 import re
 from pathlib import Path
 
@@ -206,3 +207,47 @@ def subject_tool(brief: str) -> str | None:
     ):
         return "track_mosaic"
     return None
+
+
+def protect_swaps(source: str) -> str:
+    """Snapshot NumPy views in a newly written tuple swap before either output is mutated."""
+    if "def effect" not in source:
+        return source
+    try:
+        program = ast.parse(source)
+    except (SyntaxError, RecursionError):
+        return source  # Let the normal parser report the original error.
+    points: list[tuple[int, int]] = []
+    for fn in program.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.name != "effect":
+            continue
+        for node in ast.walk(fn):
+            if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+                continue
+            lhs, rhs = node.targets[0], node.value
+            if not isinstance(lhs, ast.Tuple) or not isinstance(rhs, ast.Tuple):
+                continue
+            if (
+                len(lhs.elts) != 2
+                or len(rhs.elts) != 2
+                or not all(
+                    isinstance(v, ast.Subscript)
+                    and isinstance(v.value, ast.Name)
+                    and any(isinstance(i, ast.Slice) for i in ast.walk(v.slice))
+                    for v in [*lhs.elts, *rhs.elts]
+                )
+            ):
+                continue
+            if [ast.unparse(v) for v in lhs.elts] != [ast.unparse(v) for v in reversed(rhs.elts)]:
+                continue
+            for v in rhs.elts:
+                if v.end_lineno and v.end_col_offset:
+                    points.append((v.end_lineno - 1, v.end_col_offset))
+    if not points:
+        return source
+    # Python reports UTF-8 byte offsets. Keep comments, indentation, and the exact
+    # code stored in the revision in sync with what the isolated worker executes.
+    lines = source.encode().splitlines(keepends=True)
+    for row, col in sorted(points, reverse=True):
+        lines[row] = lines[row][:col] + b".copy()" + lines[row][col:]
+    return b"".join(lines).decode()

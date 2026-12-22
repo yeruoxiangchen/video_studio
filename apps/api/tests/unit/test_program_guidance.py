@@ -159,3 +159,48 @@ def test_full_person_search_keeps_the_jacket_as_a_property_not_a_mask():
     assert detection_label("green jacket") == "green jacket"
     assert detection_label("green handbag") == "green handbag"
     assert detection_label("customer holding a jacket") == "customer holding a jacket"
+
+
+def test_generated_array_swaps_snapshot_each_slice_and_keep_other_statements():
+    from videostudio.program import execute
+    from videostudio.program_guidance import protect_swaps
+
+    source = """def effect(frame, t):
+    out = frame.copy()
+    h, w = frame.shape[:2]
+    roi = out[:, w//4:3*w//4]
+    roi[:,:,0], roi[:,:,2] = roi[:,:,2], roi[:,:,0]
+    return out
+edit('python_fx',shot=1)"""
+    patched = protect_swaps(source)
+    assert "roi[:,:,2].copy(), roi[:,:,0].copy()" in patched
+    assert "h, w = frame.shape[:2]" in patched
+    assert protect_swaps(patched) == patched
+    (op,) = execute(patched, [{}]).effects.actions
+    assert ".copy()" in op.code
+    separate = source.replace("= roi[:,:,2], roi[:,:,0]", "= src[:,:,2], src[:,:,0]")
+    assert protect_swaps(separate) == separate
+    assert protect_swaps("x[1:], x[:-1] = x[:-1], x[1:]") == "x[1:], x[:-1] = x[:-1], x[1:]"
+
+
+def test_pre_entry_masks_stop_at_absence_a_cut_or_a_different_person():
+    from services.local_models.subject_choice import same_entry
+
+    mask = np.zeros((54, 96), np.uint8)
+    mask[18:50, 16:35] = 255
+    other = np.roll(mask, 36, axis=1)
+    person = np.full((54, 96, 3), (40, 122, 95), np.uint8)
+    prompt = "person wearing a green coat"
+    assert same_entry(mask, np.roll(mask, 3, axis=0), person, prompt)
+    assert not same_entry(mask, np.zeros_like(mask), person, prompt)
+    assert not same_entry(mask, other, person, prompt)
+    assert not same_entry(mask, np.full_like(mask, 255), person, prompt)
+    assert not same_entry(mask, mask, np.full_like(person, (135, 30, 14)), prompt)
+
+
+def test_entry_history_covers_three_seconds_of_hd_proxies_with_bounded_storage():
+    from services.local_models.subject_choice import entry_history
+
+    assert entry_history(30, 540, 960) == 90
+    assert entry_history(12, 432, 768) == 36
+    assert 0 < entry_history(120, 960, 960) * 960 * 960 * 4 <= 192 << 20

@@ -57,15 +57,30 @@ def assess(key: str, before: np.ndarray, after: np.ndarray) -> dict[str, Any]:
     control = peak(before, region)
     changed = peak(after, region)
     protected = peak(after, ~region)
-    if control <= 10:
+    checks = {}
+    if key == "channels":
+        # A collapse of R and B to the same value can hide in a low global MAE.
+        diff = before[..., 2].astype(np.int16) - before[..., 0]
+        strong = region & (np.abs(diff) >= 32)
+        if strong.any():
+            produced = after[..., 2].astype(np.int16) - after[..., 0]
+            checks["reversed_fraction"] = float(
+                (np.sign(produced[strong]) == -np.sign(diff[strong])).mean()
+            )
+    if control <= 10 or (key == "channels" and not checks):
         outcome = "inconclusive"
     else:
-        outcome = "pass" if changed <= 10 and protected <= 7 else "fail"
+        outcome = (
+            "pass"
+            if changed <= 10 and protected <= 7 and checks.get("reversed_fraction", 1) >= 0.90
+            else "fail"
+        )
     return dict(
         outcome=outcome,
         untouched_control=round(control, 3),
         edited_peak=round(changed, 3),
         protected_peak=round(protected, 3),
+        **checks,
     )
 
 

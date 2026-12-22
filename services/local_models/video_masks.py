@@ -4,6 +4,7 @@ These models live outside the API/MLT environment. Network access is not used
 for inference. Every clip has a new inference session and its own object ID.
 """
 
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -25,7 +26,9 @@ from .subject_choice import (
     choose,
     clothing_conflict,
     detection_label,
+    entry_history,
     grounding_phrase,
+    same_entry,
     subject_extent,
 )
 
@@ -191,6 +194,23 @@ class VideoMasks:
         # Keep the sub-pixel contour rather than interpolating a thresholded binary mask.
         return (255 * np.clip(0.5 + field * 0.38, 0, 1)).round().astype(np.uint8)
 
+    def earlier_masks(self, history, box, rgb, target, stopped):
+        """A separate SAM memory walks back to the entry; it cannot affect forward identity."""
+        if not history:
+            return []
+        session = self.init(box, rgb.shape[:2])
+        last = self.step(session, 0, rgb)
+        found = []
+        for index, earlier in enumerate(reversed(history), 1):
+            if stopped():
+                raise InterruptedError
+            current = self.step(session, index, earlier)
+            if not same_entry(last, current, earlier, target):
+                break
+            found.append(current)
+            last = current
+        return found[::-1]
+
     @torch.inference_mode()
     def run(self, source: Path, output: Path, spec: Selection, stopped):
         reader = cv2.VideoCapture(str(source))
@@ -202,6 +222,9 @@ class VideoMasks:
         gaps = []
         review = IdentityReview(self, spec)
         alternatives = []
+        history = deque()
+        lookback = 0
+        backfilled = 0
         reference = None
         searches = 0
         k = spec.pad * 2 + 1
@@ -217,6 +240,8 @@ class VideoMasks:
                 if not writer:
                     if max(h, w) > 1024 or min(h, w) < 2 or (w | h) & 1:
                         raise ValueError("Invalid tracking dimensions")
+                    if spec.target and detection_label(grounding_phrase(spec.target)) == "person":
+                        lookback = entry_history(spec.fps, h, w)
                     writer = cv2.VideoWriter(
                         str(output),
                         cv2.VideoWriter_fourcc(*"FFV1"),
@@ -232,13 +257,34 @@ class VideoMasks:
                     anchor = self.detector.locate(rgb, spec, None, alternatives)
                     if anchor is not None:
                         box, reference = anchor
+                        earlier = self.earlier_masks(history, box, rgb, spec.target, stopped)
+                        backfilled = len(earlier)
+                        if history:
+                            blank = np.zeros((h, w), np.uint8)
+                            for _ in range(len(history) - backfilled):
+                                writer.write(blank)
+                            history.clear()
+                        lost = longest = i - backfilled
+                        if earlier:
+                            first = lost
+                            if lost:
+                                gaps.append([1, lost])
+                            lost = 0
+                            for previous in earlier:
+                                writer.write(cv2.dilate(previous, kernel) if spec.pad else previous)
+                            visible += backfilled
+                            earlier.clear()
                         session = self.init(box, (h, w))
                         start = i
-                mask = (
-                    self.step(session, i - start, rgb)
-                    if session is not None
-                    else np.zeros((h, w), np.uint8)
-                )
+                if session is None:
+                    if len(history) >= lookback:
+                        writer.write(np.zeros((h, w), np.uint8))
+                        if history:
+                            history.popleft()
+                    if lookback:
+                        history.append(rgb)
+                    continue
+                mask = self.step(session, i - start, rgb)
                 mask = review.review(i, rgb, mask, reference, lost)
                 if cv2.countNonZero((mask >= 128).astype(np.uint8)) >= 6:
                     if first is None:
@@ -264,6 +310,7 @@ class VideoMasks:
                 frames=spec.frames,
                 visible=visible,
                 first=first + 1,
+                backfilled_frames=backfilled,
                 longest_gap=longest,
                 gaps=gaps,
                 model="sam2.1-hiera-tiny",

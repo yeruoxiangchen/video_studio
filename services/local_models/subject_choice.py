@@ -130,3 +130,22 @@ def clothing_conflict(phrase: str, rgb: np.ndarray) -> bool:
     center, tolerance = _HUES[colors[0]]
     delta = np.abs(hue[visible].astype(np.int16) - center)
     return bool((np.minimum(delta, 180 - delta) <= tolerance).mean() < 0.08)
+
+
+def same_entry(previous: np.ndarray, candidate: np.ndarray, rgb: np.ndarray, phrase: str) -> bool:
+    """Only continue across a visible, overlapping and color-compatible entry."""
+    import cv2
+
+    a, b = previous >= 128, candidate >= 128
+    area = int(b.sum())
+    if area < 16 or not 0.4 * a.sum() <= area <= 1.9 * a.sum():
+        return False
+    if (a & b).sum() < 0.45 * min(a.sum(), area):
+        return False
+    x, y, w, h = cv2.boundingRect(b.astype(np.uint8))
+    return not clothing_conflict(phrase, rgb[y : y + h, x : x + w])
+
+
+def entry_history(fps: float, height: int, width: int) -> int:
+    """Reserve space for each RGB image and its 8-bit matte, up to three seconds."""
+    return min(round(3 * fps), (192 << 20) // (4 * height * width))

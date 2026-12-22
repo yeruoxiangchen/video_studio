@@ -75,6 +75,7 @@ from videostudio.program_guidance import (
     band_program,
     black_cut,
     move_program,
+    protect_swaps,
     scoped_program,
     subject_tool,
 )
@@ -1246,6 +1247,7 @@ def produce(
                         source = structured(llm, EffectScript, prompt, data).code.strip()
                     else:
                         source = structured(llm, Script, prompt, data).code.strip()
+                source = protect_swaps(source)
                 data["previous_code"] = (effects.code if picture_order else source)[:1600]
                 if re.search(r"\bshotcut\b", source):
                     project = snapshot.state
