@@ -41,7 +41,11 @@ def proposal(op: Adjustable, value: float) -> Adjustable | None:
     # Detail normally falls sublinearly with radius. A proportional step alone
     # can exhaust the two retries while staying above the requested upper bound.
     strength = min(96, max(old + 4, math.ceil(old * min(8.0, 1.35 * (value / target) ** 1.65))))
-    return op.model_copy(update={"strength": strength}) if strength > old else None
+    if strength <= old:
+        return None
+    # An automatically chosen strength must not look like a fixed user request
+    # on the next trial. Keep the original goal explicit across both retries.
+    return op.model_copy(update={"strength": strength, "target_detail": target})
 
 
 async def sample(

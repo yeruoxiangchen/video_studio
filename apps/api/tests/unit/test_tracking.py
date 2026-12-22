@@ -114,3 +114,19 @@ def test_post_cut_registration_handles_global_deletions_but_rejects_retimed_refe
     assert not unsupported(timeline, timeline.actions[1])
     changed = Plan.model_validate({"actions": [effect, dict(tool="speed", shot=1, rate=2.0)]})
     assert unsupported(changed, changed.actions[0])
+
+
+@pytest.mark.parametrize("tool", ["track_mosaic", "track_blur", "track_focus"])
+def test_automatic_strength_keeps_its_detail_goal_for_a_second_correction(tool):
+    from videostudio.feedback import goal, proposal
+
+    original = plan(tool, target="person").actions[0]
+    first = proposal(original, 0.5207)
+    assert first is not None
+    assert goal(first) == goal(original) == 0.45
+    second = proposal(first, 0.4528)
+    assert second is not None
+    assert second.strength > first.strength
+    assert proposal(second, 0.43) is None
+    assert proposal(plan(tool, target="person", strength=first.strength).actions[0], 0.52) is None
+    assert original.strength is None
