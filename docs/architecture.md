@@ -1,5 +1,7 @@
 # VideoStudio architecture
 
+[分镜创作 Plus](creation-plus.md) 复用 plan_film、assemble_film 和 review_cut。规划时建立按镜头编号校验的参考关系，组装时由 ComfyUI 提供首帧，视频 Worker 生成候选，审片服务检查实际画面。选中的镜头携带参考关系和审片证据进入版本化时间线。
+
 [目标跟踪与精细分割](tracking.md)在可选本机服务中执行。Grounding DINO 与 SigLIP 选目标，SAM 2.1 逐帧传播。DINOv2 Small 在每次跟踪会话内独立保存首个可靠前景的参考特征。原轨迹和备选轨迹分开传播，已拒绝的轨迹须通过外观复核才能恢复。多候选时编程剪辑可以把原片、候选特写及预览交给视觉模型，按用户要求重新选框并重剪。识别结果与复核事件写入工程回执。渲染端校验 FFV1 遮罩并在本次任务内复用。VideoStudio 解码 Shotcut 导出的 MP4 测量亮度或局部细节，最多试三版，保留达到目标或误差较小的版本。任务结果和工程清单记录跟踪间断与参数试验。
 
 [逐帧视频处理](video-processing.md)在剪切后按项目帧率定位。FFmpeg 处理受影响的镜头，OpenCV DNN 按需提供人像遮罩。第三方 shotcut-mcp 管理时间线和 MLT 导出。预览与交付使用同一份操作清单，临时遮罩在合成后清理。

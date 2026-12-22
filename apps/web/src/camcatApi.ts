@@ -105,6 +105,15 @@ export type CutFinding = {
   evidence: string;
 };
 
+export type CreationGrade = {
+  verdict: "matches" | "mismatch" | "uncertain"; quality: number; evidence: string;
+};
+export type CreationRecord = {
+  route: "keyframe" | "upload" | "identity" | "continue" | "motion";
+  opening: string; style: string; reference: number; selected: number;
+  candidates: CreationGrade[]; frames: CreationGrade[]; note: string;
+};
+
 export type CutReview = {
   summary: string;
   repair_requested: boolean;
@@ -114,7 +123,7 @@ export type CutReview = {
   initial: CutFinding[];
   remaining: CutFinding[];
   rounds: { tool: string; target: string; accepted: boolean; remaining: CutFinding[]; reason?: string }[];
-  scenes?: { shot: number; picture: string; start_s: number; end_s: number; origin: string }[];
+  scenes?: { shot: number; picture: string; start_s: number; end_s: number; origin: string; creation?: CreationRecord }[];
   story?: string;
   observations?: { shot: number; verdict: string; evidence: string }[];
   audio?: { silent: boolean; peak_db: number; rms_db: number; clipped: boolean };

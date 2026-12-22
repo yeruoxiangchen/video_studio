@@ -1,5 +1,7 @@
 import { expect, test, type Page, type APIRequestContext } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { basename } from "node:path";
 
 const api = process.env.CAMCAT_E2E_API_BASE ?? "http://127.0.0.1:18960";
 const media = process.env.VIDEOSTUDIO_E2E_MEDIA;
@@ -411,4 +413,66 @@ test("tracking and final export feedback on uploaded footage", async ({ page, re
   await checkRender(page, request, agent.render_job_id, info.outputPath("tracked-agent.mp4"), 420_000);
   const last=await (await request.get(api+"/api/v1/jobs/"+agent.render_job_id)).json();
   expect(last.result.tracking[0].visible).toBeGreaterThan(0);
+});
+
+test("Plus creates a reviewed keyframe and continues the selected shot", async ({page, request}, info) => {
+  test.skip(process.env.VIDEOSTUDIO_PLUS_TEST !== "1", "requires SDXL, Qwen and LTX");
+  await openProject(page);
+  await page.getByRole("button", { name: "分镜创作 Plus", exact: true }).click();
+  const input = page.getByLabel("剪辑需求", { exact: true });
+  const prefix = await input.inputValue();
+  expect(prefix).toContain("自动创作 Plus");
+  const result = await edit(page, request, prefix +
+    "生成一条4秒横屏短片，两个镜头各2秒，全部生成。第一个镜头是木桌上白色陶瓷杯的近景。第二个镜头从上一镜尾帧接着拍同一只白色陶瓷杯。保持自然光。不要字幕，不要配乐。导出视频。");
+  writeFileSync(info.outputPath("review.json"), JSON.stringify({review: result.review, tools: result.tools}, null, 2));
+  const shots = result.review.scenes;
+  expect(shots.map((s: any) => s.creation.route)).toEqual(["keyframe", "continue"]);
+  expect(shots[0].creation.frames.some((f: any) => f.verdict === "matches")).toBeTruthy();
+  expect(shots[1].creation.reference).toBe(1);
+  expect(shots[1].creation.candidates.length).toBeGreaterThan(0);
+  await page.getByText("查看分镜和修改记录").click();
+  await expect(page.getByText(/尾帧续拍/).first()).toBeVisible();
+  expect(result.review.remaining).toHaveLength(0);
+  expect(await checkRender(page, request, result.render_job_id, info.outputPath("plus.mp4"))).toBeCloseTo(4, 1);
+
+  if (process.env.VIDEOSTUDIO_REGENERATE === "1") {
+    const retake = await edit(page, request,
+      "自动优化成片 Plus，只把第二个镜头改为青苹果。第一个镜头保留木桌上的白色陶瓷杯。第二个镜头重新生成木桌上一颗青苹果的近景。不要字幕，不要配乐。导出视频。");
+    writeFileSync(info.outputPath("retake.json"), JSON.stringify({review: retake.review, tools: retake.tools}, null, 2));
+    expect(retake.session.state_version).toBe(result.session.state_version + 1);
+    expect(retake.review.remaining).toHaveLength(0);
+    expect(retake.review.rounds).toContainEqual(expect.objectContaining({
+      tool: "generate_video", accepted: true,
+    }));
+    const video = (t: {type: string}) => t.type === "video";
+    const before = result.session.state.timeline.tracks.find(video).segments;
+    const after = retake.session.state.timeline.tracks.find(video).segments;
+    expect(after[0]).toEqual(before[0]);
+    expect(after[1].source_id).not.toEqual(before[1].source_id);
+    expect(retake.review.scenes[1].creation.route).toBe("keyframe");
+    expect(retake.tools).toContain("compare_versions");
+    expect(await checkRender(page, request, retake.render_job_id, info.outputPath("retake.mp4"))).toBeCloseTo(4, 1);
+  }
+});
+
+test("Plus anchors a new shot on the user's product reference and keeps the earlier shot", async ({page, request}, info) => {
+  const still = process.env.VIDEOSTUDIO_PLUS_TEAPOT;
+  test.skip(!still || process.env.VIDEOSTUDIO_PLUS_TEST !== "1", "requires a red teapot reference and the local generation stack");
+  await openProject(page);
+  await page.locator('input[type="file"][accept="image/*"]').setInputFiles(still!);
+  await expect(page.getByText(basename(still!), { exact: false }).first()).toBeVisible();
+  const result = await edit(page, request,
+    "自动创作 Plus，生成一条4秒横屏产品短片，两个镜头各2秒，全部生成。第一镜用上传的参考图开始，展示红色茶壶。第二镜切换角度，沿用第一镜的同一把红色茶壶，拍它的近景。不要字幕，不要配乐，导出。");
+  writeFileSync(info.outputPath("review.json"), JSON.stringify({review: result.review, tools: result.tools}, null, 2));
+  const shots = result.review.scenes;
+  expect(shots[0].creation.route).toBe("upload");
+  expect(shots[1].creation.route).toBe("identity");
+  expect(shots[1].creation.reference).toBe(1);
+  expect(result.tools).toContain("frame_closeup");
+  expect(result.tools).toContain("create_keyframe");
+  expect(result.tools).toContain("review_keyframe");
+  expect(result.tools).toContain("review_candidate");
+  expect(JSON.stringify(shots)).not.toContain("data:image/");
+  expect(result.review.remaining).toHaveLength(0);
+  expect(await checkRender(page, request, result.render_job_id, info.outputPath("product.mp4"))).toBeCloseTo(4, 1);
 });

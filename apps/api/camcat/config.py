@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     narrative_api_key: SecretStr = SecretStr("")
     narrative_model: str = ""
     video_generation_url: str = ""
+    keyframe_comfy_url: str = ""
+    keyframe_checkpoint: str = Field(default="sd_xl_base_1.0.safetensors", min_length=1)
+    keyframe_timeout_seconds: float = Field(default=180, gt=0, le=900)
+    creation_candidates: int = Field(default=2, ge=1, le=2)
     video_generation_model: VideoGenerationModel = "wan22"
     video_prompt_strategy: Literal["baseline", "grounded"] = "grounded"
     camera_generation_enabled: bool = False
@@ -87,7 +91,9 @@ class Settings(BaseSettings):
     tts_max_speed: float = Field(default=1.2, ge=1, le=1.2)
     tts_max_response_bytes: int = Field(default=25 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
 
-    @field_validator("translation_base_url", "tts_base_url", "video_generation_url")
+    @field_validator(
+        "translation_base_url", "tts_base_url", "video_generation_url", "keyframe_comfy_url"
+    )
     @classmethod
     def optional_provider_url(cls, value: str) -> str:
         if value and not value.startswith(("http://", "https://")):

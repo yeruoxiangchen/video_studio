@@ -1880,6 +1880,11 @@ function AgentChatPanel({ workspace }: { workspace: WorkspaceController }) {
             <div className="assistant-welcome">
               <h3>这次想怎么剪？</h3>
               <p>上传原片，或描述想看的画面。选择自动创作时，审片通过后会自动导出。</p>
+              <button type="button" aria-label="分镜创作 Plus" onClick={() => {
+                workspace.setCodeMode(false);
+                workspace.setQuery("自动创作 Plus，" + workspace.query.replace(/^自动创作(?:\s*Plus)?[，,\s]*/i, ""));
+                workspace.focusAssistant();
+              }}>分镜创作 Plus · 先审首帧，再生成镜头<ChevronRight className="h-4 w-4" /></button>
               {["自动创作一条 6 秒短片，从雨滴特写切到雨后的街道，加上字幕和轻柔配乐。", "保留开头 20 秒，去掉片尾", "把旁白译成英文并配音"].map(example =>
                 <button type="button" key={example} onClick={() => { workspace.setQuery(example); workspace.focusAssistant(); }}>
                   {example}<ChevronRight className="h-4 w-4" />
@@ -1904,6 +1909,16 @@ function AgentChatPanel({ workspace }: { workspace: WorkspaceController }) {
                   <p className="text-[#e1e7ec]">{scene.start_s.toFixed(2)}–{scene.end_s.toFixed(2)} 秒 · {
                     scene.origin === "user_upload" ? "上传原片" : scene.origin === "licensed_library" ? "授权素材" : "生成画面"}</p>
                   <p>分镜 · {scene.picture}</p>
+                  {scene.creation && <div className="mt-1 space-y-1 text-[11px]">
+                    <p className="text-sky-300">{
+                      { keyframe: "生成首帧", upload: "上传首帧", identity: "沿用主体", continue: "尾帧续拍", motion: "运镜引导" }[scene.creation.route]
+                    }{scene.creation.reference > 0 && ` · 参考第 ${scene.creation.reference} 镜`}</p>
+                    {scene.creation.frames.map((frame, index) => <p key={index}>
+                      首帧 {index + 1} · {frame.verdict === "matches" ? "通过" : "重试"} · {frame.evidence}</p>)}
+                    {scene.creation.candidates.map((item, index) => <p key={index}>
+                      候选 {index + 1} · {scene.creation!.selected === index + 1 ? "已选用" : "未选用"} · {item.evidence}</p>)}
+                    {scene.creation.note && <p>{scene.creation.note}</p>}
+                  </div>}
                   <p>成片画面 · {review.observations?.find(o => o.shot === scene.shot)?.evidence}</p>
                 </div>)}
                 {review.rounds.map((trial, i) => <p key={i} className="mt-2">

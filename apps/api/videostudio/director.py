@@ -18,6 +18,7 @@ from camcat.domain.project import EditingProjectV2, StrictModel, TextTrack
 from camcat.domain.reducer import reduce_commands
 from camcat.schemas import EditingSessionResponse
 
+from videostudio.creation import request_for_shot
 from videostudio.delivery import authorized
 from videostudio.preview import Previews
 from videostudio.production import Production, Selection, Take, available, catalog, check_budget
@@ -59,6 +60,7 @@ def failed_retake(
         "generation_provider",
         "generation_timeout",
         "generation_media",
+        "keyframe_review",
     }:
         return None
     return Trial(
@@ -94,7 +96,9 @@ class Director(Production):
                         "shot": i,
                         "start": round(clip.timeline_start_us / 1e6, 3),
                         "end": round((clip.timeline_start_us + clip.timeline_duration_us) / 1e6, 3),
-                        "picture": scene.picture,
+                        "picture": request_for_shot(self.brief, i, scene.picture)
+                        if plan.design
+                        else scene.picture,
                         "captions": [
                             cue.text
                             for t in project.timeline.tracks
@@ -105,7 +109,12 @@ class Director(Production):
                         ],
                     }
                 )
-            seen = self.reviewer.review_film(video, brief=self.brief, story=plan.story, shots=shots)
+            seen = self.reviewer.review_film(
+                video,
+                brief=self.brief,
+                story=self.brief if plan.design else plan.story,
+                shots=shots,
+            )
 
             def flag(index: int, kind: str, evidence: str, target: str | None = None) -> None:
                 c = clips[index - 1]
@@ -122,6 +131,14 @@ class Director(Production):
                 if not any(x.key == item.key for x in issues):
                     issues.append(item)
 
+            sources = {source.source_id: source for source in project.sources}
+            for i, clip in enumerate(clips, 1):
+                creation = sources[clip.source_id].metadata.get("creation")
+                if not creation or not plan.design:
+                    continue
+                grade = creation["candidates"][creation["selected"] - 1]
+                if grade["verdict"] == "mismatch":
+                    flag(i, "visual_mismatch", grade["evidence"])
             for observation in seen.shots:
                 if observation.verdict != "matches":
                     flag(
@@ -246,7 +263,10 @@ class Director(Production):
             {
                 "brief": self.brief,
                 "target": issue.model_dump(),
-                "required": [s.picture for s in plan.scenes],
+                "required": [
+                    request_for_shot(self.brief, i, s.picture) if plan.design else s.picture
+                    for i, s in enumerate(plan.scenes, 1)
+                ],
                 "seen": current.screening.model_dump(),
                 "allowed": allowed + ["stop"],
                 "unused": [v.card(k) for k, v in list(options.items())[:32]],
@@ -366,6 +386,9 @@ class Director(Production):
     def review(
         self, project: EditingProjectV2, plan: FilmPlan
     ) -> tuple[list[DomainEditCommand], dict[str, Any]]:
+        self.board = plan.design
+        if self.board:
+            self.board.validate_shots(len(plan.scenes))
         if not primary_segments(project) or len(primary_segments(project)) != len(plan.scenes):
             raise AgentInputError("分镜和主轨的镜头数量不一致。", code="director_coverage")
         if not check_budget(project, self.policy):
@@ -473,6 +496,11 @@ class Director(Production):
                 summary += " 已保留草稿，自动导出暂停。"
             final = primary_segments(project)
             origins = {s.source_id: s.origin for s in project.sources}
+            creations = {
+                s.source_id: s.metadata["creation"]
+                for s in project.sources
+                if "creation" in s.metadata
+            }
             detail = {
                 **report.model_dump(mode="json"),
                 "summary": summary,
@@ -486,6 +514,9 @@ class Director(Production):
                         "start_s": v.timeline_start_us / 1e6,
                         "end_s": (v.timeline_start_us + v.timeline_duration_us) / 1e6,
                         "origin": origins[v.source_id],
+                        **(
+                            {"creation": creations[v.source_id]} if v.source_id in creations else {}
+                        ),
                     }
                     for i, (v, scene) in enumerate(zip(final, plan.scenes, strict=True), 1)
                 ],

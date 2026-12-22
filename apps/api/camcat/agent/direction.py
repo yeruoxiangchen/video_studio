@@ -8,6 +8,7 @@ import re
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, StringConstraints, ValidationError
+from pydantic.json_schema import SkipJsonSchema
 
 from camcat.agent.errors import AgentInputError
 from camcat.agent.scoped_edit import _explicit_positions
@@ -78,7 +79,9 @@ def source_requirements(text: str) -> dict[int, Pool]:
         index = ids.pop()
         if re.search(r"素材库|授权库|库内", clause):
             result[index] = "library"
-        elif re.search(r"生成|重拍", clause):
+        elif re.search(r"生成|重拍", clause) or (
+            index == 1 and re.search(r"上传(?:的)?(?:参考图|首帧|图片|照片)", clause)
+        ):
             result[index] = "generate"
         elif re.search(r"原片|上传", clause):
             result[index] = "project"
@@ -242,7 +245,32 @@ class Scene(StrictModel):
     caption: str = Field(max_length=100)
 
 
+class FrameSpec(StrictModel):
+    opening: Text
+    link: Literal["new", "identity", "continue"]
+    reference: int = Field(ge=0, le=11)
+
+
+class Board(StrictModel):
+    style: Text
+    frames: list[FrameSpec] = Field(min_length=1, max_length=12)
+
+    def validate_shots(self, count: int) -> None:
+        if len(self.frames) != count:
+            raise AgentInputError("分镜图数量与镜头数量不符。", code="board_coverage")
+        for i, spec in enumerate(self.frames, 1):
+            if (
+                (spec.link == "new" and spec.reference != 0)
+                or (spec.link != "new" and not 1 <= spec.reference < i)
+                or (spec.link == "continue" and spec.reference != i - 1)
+            ):
+                raise AgentInputError(
+                    f"第 {i} 镜的参考镜头无效，续拍只能引用紧邻的上一镜。", code="board_reference"
+                )
+
+
 class FilmPlan(StrictModel):
+    design: SkipJsonSchema[Board | None] = None
     title: Text
     story: Text
     music: Literal["none", "calm", "bright", "tense"]

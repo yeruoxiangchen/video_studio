@@ -33,8 +33,14 @@ class ObjectStore:
         buckets = {item["Name"] for item in self._client.list_buckets().get("Buckets", [])}
         existing_rules: list[dict[str, object]] = []
         if self.bucket not in buckets:
-            self._client.create_bucket(Bucket=self.bucket)
-        else:
+            try:
+                self._client.create_bucket(Bucket=self.bucket)
+            except ClientError as exc:
+                # Another starting worker may have created this same, owned bucket.
+                if exc.response.get("Error", {}).get("Code") != "BucketAlreadyOwnedByYou":
+                    raise
+                buckets.add(self.bucket)
+        if self.bucket in buckets:
             try:
                 lifecycle = self._client.get_bucket_lifecycle_configuration(Bucket=self.bucket)
                 existing_rules = [
@@ -95,6 +101,11 @@ class ObjectStore:
                 "ContentType": content_type,
                 **({"Metadata": metadata} if metadata else {}),
             },
+        )
+
+    def copy_file(self, source: str, destination: str) -> None:
+        self._client.copy_object(
+            Bucket=self.bucket, Key=destination, CopySource={"Bucket": self.bucket, "Key": source}
         )
 
     def download_file(self, key: str, path: Path) -> None:

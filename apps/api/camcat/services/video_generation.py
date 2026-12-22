@@ -113,6 +113,10 @@ def submission_attempts(key: str) -> list[dict[str, Any]]:
 class VideoGenerationService:
     def __init__(self, settings: Settings, *, object_store: ObjectStore) -> None:
         self.base_url = settings.video_generation_url
+        self.keyframe_url = settings.keyframe_comfy_url
+        self.keyframe_checkpoint = settings.keyframe_checkpoint
+        self.keyframe_timeout = settings.keyframe_timeout_seconds
+        self.creation_candidates = settings.creation_candidates
         self.model = settings.video_generation_model
         self.prompt_strategy = settings.video_prompt_strategy
         self.depth_model: DepthBackend = (

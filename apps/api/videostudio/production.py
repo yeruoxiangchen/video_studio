@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -9,7 +10,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
-from camcat.agent.direction import FilmPlan, Policy, Scene, durations, structured, within_budget
+from camcat.agent.direction import (
+    Board,
+    FilmPlan,
+    Policy,
+    Scene,
+    durations,
+    structured,
+    within_budget,
+)
 from camcat.agent.errors import AgentInputError
 from camcat.agent.video_generation import (
     REFERENCE_SELECTION_SYSTEM,
@@ -46,6 +55,7 @@ from camcat.services.providers import QwenChatClient
 from camcat.services.video_generation import MotionGuide, VideoGenerationService
 from camcat.services.visual_edit_review import VisualEditReviewer
 
+from videostudio.creation import Reference, Shoot, design_film, plus_requested
 from videostudio.delivery import authorized, generate_source
 from videostudio.sound import soundtrack
 
@@ -241,9 +251,22 @@ class Production:
         self.retrieval = retrieval if policy.library else None
         self.generator = generator if policy.generate else None
         self.initial_image = initial_image
+        self.board: Board | None = None
+        self.references: dict[int, Reference] = {}
         self.root.mkdir(parents=True, exist_ok=True)
 
     def plan(self, project: EditingProjectV2) -> FilmPlan:
+        plan = self._plan(project)
+        if plus_requested(self.brief) and self.policy.generate:
+            if self.generator is None and not project.sources:
+                raise AgentInputError(
+                    "分镜创作 Plus 需要配置视频生成服务。", code="director_config"
+                )
+            design = design_film(self.llm, plan, self.brief)
+            return plan.model_copy(update={"design": design})
+        return plan
+
+    def _plan(self, project: EditingProjectV2) -> FilmPlan:
         clips = primary_segments(project)
         if clips and self.policy.focus and self.policy.focus > len(clips):
             raise AgentInputError("指定的镜头不存在。", code="director_focus")
@@ -271,8 +294,16 @@ class Production:
             data["required_pictures_in_order"] = requested
         else:
             requested = []
+        instructions = PLAN_INSTRUCTIONS
+        if plus_requested(self.brief):
+            instructions += (
+                " For shot requirements use the user's actual wording. Keep a closer view "
+                "of the same subject recognizable. Do not invent a macro view, a specific "
+                "feature to isolate, or a depth of field. For a requested change of angle "
+                "describe a gentle camera orbit around the subject in the video prompt."
+            )
         for _ in range(2):
-            plan = structured(self.llm, FilmPlan, PLAN_INSTRUCTIONS, data)
+            plan = structured(self.llm, FilmPlan, instructions, data)
             if max(self.policy.sources, default=0) > len(plan.scenes):
                 data["correction"] = "Include a scene for every numbered shot in the brief."
                 continue
@@ -418,22 +449,97 @@ class Production:
                 "没有符合要求的备用画面，当前任务不能生成新镜头。", code="director_source"
             )
         portrait = project.canvas.height > project.canvas.width
-        image = self.initial_image if shot == 1 else None
+        upload = self.initial_image if shot == 1 else None
+        spec = self.board.frames[shot - 1] if self.board else None
+        anchored = bool(upload or (spec and spec.link != "new"))
         slide = tracking_repair(
             self.brief,
             scene.picture,
-            has_image=bool(image),
-            enabled=attempt > 1
+            has_image=anchored,
+            enabled=(attempt > 1 or self.board is not None)
             and self.generator.camera_enabled
             and self.generator.generated_depth_enabled,
             duration_us=length,
         )
-        guide = None if image or slide else self.motion_reference(scene, length, portrait, feedback)
+        guide = (
+            None if anchored or slide else self.motion_reference(scene, length, portrait, feedback)
+        )
+        base = json.dumps(
+            [self.session, self.version, shot, attempt, scene.prompt, feedback], ensure_ascii=False
+        )
+        if not self.board or not spec:
+            return self._render_take(
+                project, shot, scene, length, attempt, feedback, upload, slide, guide, 0, ""
+            )
+        ref = self.references.get(spec.reference)
+        if spec.reference and (clips := primary_segments(project)):
+            active = clips[spec.reference - 1]
+            source = next(s for s in project.sources if s.source_id == active.source_id)
+            ref = Reference(source, active.source_start_us, active.source_duration_us)
+        shoot = Shoot(
+            board=self.board,
+            shot=shot,
+            scene=scene,
+            length=length,
+            portrait=portrait,
+            version=self.version,
+            attempt=attempt,
+            scope=base,
+            root=self.root,
+            generator=self.generator,
+            reviewer=self.reviewer,
+            llm=self.llm,
+            feedback=feedback,
+            brief=self.brief,
+        )
+
+        def render(image: str | None, index: int) -> MediaSourceRef:
+            return self._render_take(
+                project,
+                shot,
+                scene,
+                length,
+                attempt,
+                feedback,
+                image,
+                slide,
+                guide,
+                index,
+                self.board.style if self.board else "",
+            ).ref
+
+        source = shoot.run(
+            upload=upload,
+            motion=bool(guide or slide),
+            ref=ref,
+            render=render,
+            persistent=not has_uploads(project),
+        )
+        return Take(source, 0, int(source.metadata["duration_us"]), scene.picture)
+
+    def _render_take(
+        self,
+        project: EditingProjectV2,
+        shot: int,
+        scene: Scene,
+        length: int,
+        attempt: int,
+        feedback: str,
+        image: str | None,
+        slide: Literal["slide_left", "slide_right"] | None,
+        guide: MotionGuide | None,
+        candidate: int,
+        style: str,
+    ) -> Take:
+        assert self.generator is not None
+        portrait = project.canvas.height > project.canvas.width
         grounded = self.generator.prompt_strategy == "grounded" and self.generator.model in {
             "ltxv13b",
             "ltx23_22b",
         }
         prompt = description_for_generator(scene.prompt, scene.picture, feedback, grounded)
+        if style:
+            prompt = f"{prompt}. Visual style: {style}"
         if grounded:
             prompt = rewrite_ltx_prompt(
                 self.llm,
@@ -447,6 +553,9 @@ class Production:
             [self.session, self.version, shot, attempt, prompt, guide.id if guide else slide],
             ensure_ascii=False,
         )
+        if candidate:
+            fingerprint = hashlib.sha256((image or "").encode()).hexdigest()[:20]
+            scope += f"/plus/{candidate}/{fingerprint}"
         depth_guide = None
         if slide:
             preview = generate_source(
@@ -473,7 +582,7 @@ class Production:
             negative_prompt="",
             portrait=portrait,
             duration_us=length,
-            persistent=not has_uploads(project),
+            persistent=not candidate and not has_uploads(project),
             attempt=attempt,
             initial_image=image,
             motion_guide=guide,
@@ -503,6 +612,10 @@ class Production:
     def assemble(
         self, project: EditingProjectV2, plan: FilmPlan, canvas: Canvas
     ) -> list[DomainEditCommand]:
+        self.board = plan.design
+        if self.board:
+            self.board.validate_shots(len(plan.scenes))
+        self.references.clear()
         if primary_segments(project):
             return []
         if project.timeline.tracks:
@@ -581,6 +694,7 @@ class Production:
                 raise AgentInputError(
                     f"第 {i} 个镜头没有可用素材，请补充原片或允许生成。", code="director_source"
                 )
+            self.references[i] = Reference(take.ref, take.start, length)
             if take.ref.source_id not in refs:
                 commands.append(RegisterSource(source=take.ref))
                 refs[take.ref.source_id] = take.ref
