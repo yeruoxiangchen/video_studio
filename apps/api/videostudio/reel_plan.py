@@ -94,10 +94,30 @@ def chapters(words: list[Word]) -> list[tuple[int, int]]:
                     punct = words[i - 1].text[-1] in ".?!。？！"
                     return abs(words[i].at - words[first].at - 11.5) + (0 if punct else 2.6)
 
-                last = min(stops, key=cost)
+                # ASR often splits Chinese speech into characters. Prefer an intact
+                # sentence even when this yields a shorter chapter than the time target.
+                sentences = [
+                    j
+                    for j in stops
+                    if words[j - 1].text[-1] in "。？！"
+                    and 2 <= words[j].at - words[first].at <= 15
+                ]
+                last = min(sentences or stops, key=cost)
         blocks.append((first, last))
         first = last
     return blocks
+
+
+def anchor_chapter(result: Chapter, start: int, stop: int) -> list[Beat]:
+    """Accept a complete local or global numbering scheme, never a mix."""
+    cues = [b.first_word for b in result.beats]
+    if cues[0] == 1 and max(cues) <= stop - start:
+        return [b.model_copy(update={"first_word": b.first_word + start}) for b in result.beats]
+    if cues[0] == start + 1 and min(cues) >= start + 1 and max(cues) <= stop:
+        return result.beats
+    raise ValueError(
+        f"Use first_word 1 for the first beat. Valid local indices: 1 to {stop - start}."
+    )
 
 
 def plan(r: Reel, d: Evidence, llm: QwenChatClient, progress: Progress = lambda _: None) -> Story:
@@ -131,23 +151,16 @@ def plan(r: Reel, d: Evidence, llm: QwenChatClient, progress: Progress = lambda 
             creative_brief=r.brief,
             chapter=ix + 1,
             total_chapters=len(blocks),
-            previous=[b.model_dump() for b in shots[-2:]],
+            previous=[b.model_dump(exclude={"first_word"}) for b in shots[-2:]],
             assets=catalog(d),
             sfx={str(i): Path(s).stem for i, s in enumerate(r.sounds, 1)},
             chapter_words=[[i, w.text] for i, w in enumerate(d.words[a:z], 1)],
+            valid_first_word_range=[1, z - a],
         )
         for attempt in range(2):
             result = structured(llm, Chapter, prompt, payload)
             try:
-                if result.beats[0].first_word != 1 or any(
-                    v.first_word > z - a for v in result.beats
-                ):
-                    raise ValueError(
-                        "Use local word indices starting at 1, within this chapter only."
-                    )
-                chapter = [
-                    v.model_copy(update={"first_word": v.first_word + a}) for v in result.beats
-                ]
+                chapter = anchor_chapter(result, a, z)
                 candidate = Story(beats=shots + chapter)
                 ends = boundaries(r, d, candidate)
                 if (
@@ -428,7 +441,22 @@ def conform(r: Reel, d: Evidence, story: Story, llm: QwenChatClient) -> Story:
         b.model_copy(update={"title": locked_title(r.brief, orig.title, b.title)})
         for orig, b in zip(story.beats, beats, strict=True)
     ]
-    return align_titles(Story(beats=beats), d.words)
+    return closing_line(r.brief, align_titles(Story(beats=beats), d.words))
+
+
+def closing_line(brief: str, story: Story) -> Story:
+    """Bind a direct, quoted closing instruction to the last shot, independent of ASR."""
+    pattern = (
+        r"(?:^|[\n。！？.!?，,；;])\s*(?:请|please\s+)?"
+        r"(?:(?:结尾|最后|片尾)(?:落在|显示|保留|写上|字幕为|用作字幕)"
+        r"|(?:end|finish|close)\s+(?:with|on))\s*[：:]?\s*"
+        r'["“「]([^"”」\n]{1,100})["”」](?=\s*(?:[。！？.!?，,；;]|$))'
+    )
+    matches = re.findall(pattern, brief, re.IGNORECASE)
+    if len(matches) != 1 or not matches[0].strip():
+        return story
+    end = story.beats[-1].model_copy(update={"title": matches[0].strip()})
+    return story.model_copy(update={"beats": [*story.beats[:-1], end]})
 
 
 def locked_title(brief: str, current: str, proposed: str) -> str:

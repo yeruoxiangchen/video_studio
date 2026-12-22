@@ -379,3 +379,49 @@ def test_reused_video_gets_unused_frames_and_repair_keeps_other_in_points():
     update = Advice(shot=2, issue="mismatch", replacement=2, reason="subject")
     assert offsets(apply_advice(ready, update, 2)) == [0, 0, 3]
     assert apply_advice(ready, update.model_copy(update={"replacement": 1}), 2) == ready
+
+
+def test_cjk_chapters_keep_a_complete_sentence_when_the_next_wont_fit():
+    from videostudio.narrated import Word
+    from videostudio.reel_plan import chapters
+
+    phrases = ["词"] * 22 + ["尾。"]
+    texts = phrases * 4
+    words = [Word(text=t, at=i * 0.23, end=(i + 1) * 0.23) for i, t in enumerate(texts)]
+    assert chapters(words) == [(0, 23), (23, 46), (46, 69), (69, 92)]
+
+
+def test_chapter_normalizes_only_unambiguous_word_numbering():
+    from videostudio.reel_plan import Beat, Chapter, anchor_chapter
+
+    beat = Beat(first_word=1, title="Look", layout="light", asset=1, sound=0)
+
+    def chapter(*cues: int):
+        return Chapter(beats=[beat.model_copy(update={"first_word": n}) for n in cues])
+
+    assert anchor_chapter(chapter(1, 5), 105, 113) == chapter(106, 110).beats
+    assert anchor_chapter(chapter(106, 110), 105, 113) == chapter(106, 110).beats
+    for invalid in [chapter(1, 110), chapter(106, 114), chapter(2, 3)]:
+        with pytest.raises(ValueError):
+            anchor_chapter(invalid, 105, 113)
+
+
+def test_quoted_closing_line_belongs_on_last_shot_even_after_repeated_asr():
+    from videostudio.reel_plan import Beat, Story, closing_line
+
+    start = Beat(first_word=1, title="共同的家园", asset=1, sound=0, layout="full")
+    end = start.model_copy(update={"first_word": 7, "title": "守护未来", "asset": 2})
+    story = Story(beats=[start, end])
+    for brief, title in [
+        ("结尾落在“共同的家园”。", "共同的家园"),
+        ('End with "The Future".', "The Future"),
+        ("最后显示「回家」。", "回家"),
+    ]:
+        assert closing_line(brief, story).beats == [start, end.model_copy(update={"title": title})]
+    for other in [
+        "开头说“你好”。",
+        "结尾不要显示“再见”。",
+        'Do not end with "hi".',
+        "在片尾显示视频。",
+    ]:
+        assert closing_line(other, story) == story
