@@ -20,7 +20,8 @@ from transformers import (
     SiglipModel,
 )
 
-from .subject_choice import choose, subject_extent
+from .reidentify import IdentityReview, PatchEncoder
+from .subject_choice import choose, grounding_phrase, subject_extent
 
 
 class Selection(BaseModel):
@@ -52,13 +53,15 @@ class Detector:
     matcher: object
     crops: object
 
-    def locate(self, rgb, query: Selection, reference):
+    def locate(self, rgb, query: Selection, reference, alternatives=None):
         h, w = rgb.shape[:2]
         if query.box:
             return [c * s for c, s in zip(query.box, (w, h, w, h), strict=True)], None
-        inputs = self.processor(
-            images=rgb, text=query.target.strip().lower().rstrip(".") + ".", return_tensors="pt"
-        ).to(self.device)
+        # The region proposal model can lose the right person on a long
+        # action clause. SigLIP still scores each crop with the full request.
+        target = query.target.strip().lower().rstrip(".")
+        prompt = grounding_phrase(target)
+        inputs = self.processor(images=rgb, text=prompt + ".", return_tensors="pt").to(self.device)
         outputs = self.model(**inputs)
         hits = self.processor.post_process_grounded_object_detection(
             outputs, inputs.input_ids, threshold=0.14, text_threshold=0.22, target_sizes=[(h, w)]
@@ -77,21 +80,44 @@ class Detector:
             return None
         boxes = boxes[ids]
         images = [rgb[y:b, x:r] for x, y, r, b in boxes.astype(int)]
+        phrases = [f"a photo of a {query.target}.", query.target]
+        if prompt != target:
+            phrases.extend([f"a photo of a {prompt}.", prompt])
         packed = self.crops(
             images=images,
-            text=[f"a photo of a {query.target}.", query.target],
+            text=phrases,
             padding="max_length",
             truncation=True,
             return_tensors="pt",
         ).to(self.device)
         result = self.matcher(**packed)
-        logits = result.logits_per_image.float().cpu().numpy().mean(axis=1)
+        # A close-up may not contain a fleeting action. Score both descriptions
+        # in one batch and leave the exact instruction to the visual reviewer.
+        evidence = result.logits_per_image.float().cpu().numpy()
+        logits = evidence.reshape(len(images), -1, 2).mean(axis=2).max(axis=1)
         vectors = result.image_embeds.float().cpu().numpy()
         similarity = None if reference is None else vectors @ reference
         choice = choose(boxes, scores[ids], logits, query.pick, similarity)
         if choice is None:
             return None
         extent = subject_extent(query.target, boxes, scores[ids], choice)
+        if alternatives is not None:
+            # Normalized coordinates only. Keep plausible, separate instances
+            # available to the Code Agent without exposing pixel data in logs.
+            order = [extent] + [k for k in range(len(boxes)) if k != extent]
+            for k in order:
+                if k != extent and (scores[ids[k]] < 0.18 or logits[k] < -10):
+                    continue
+                x, y, r, b = boxes[k]
+                rect = [float(x / w), float(y / h), float(r / w), float(b / h)]
+                if any(
+                    a[0] < (rect[0] + rect[2]) / 2 < a[2] and a[1] < (rect[1] + rect[3]) / 2 < a[3]
+                    for a in alternatives
+                ):
+                    continue
+                alternatives.append([round(v, 6) for v in rect])
+                if len(alternatives) >= 4:
+                    break
         return boxes[extent].tolist(), vectors[extent].copy()
 
 
@@ -102,6 +128,7 @@ class VideoMasks:
         sam = root / "sam2.1-hiera-tiny"
         dino = root / "grounding-dino-tiny"
         siglip = root / "siglip-base-patch16-224"
+        self.appearance = PatchEncoder(root / "dinov2-small", device)
         self.processor = Sam2VideoProcessor.from_pretrained(sam, local_files_only=True)
         self.model = Sam2VideoModel.from_pretrained(sam, local_files_only=True).to(device).eval()
         self.detector = Detector(
@@ -120,7 +147,9 @@ class VideoMasks:
             inference_session=session,
             frame_idx=0,
             obj_ids=1,
-            input_boxes=[[box]],
+            input_boxes=[[box]] if len(box) == 4 else None,
+            input_points=[[[list(box)]]] if len(box) == 2 else None,
+            input_labels=[[[1]]] if len(box) == 2 else None,
             original_size=shape,
         )
         return session
@@ -157,11 +186,9 @@ class VideoMasks:
         first = None
         visible = lost = longest = 0
         gaps = []
-        recovery = []
+        review = IdentityReview(self, spec)
+        alternatives = []
         reference = None
-        alternate = None
-        alternate_start = 0
-        recovered_frames = 0
         searches = 0
         k = spec.pad * 2 + 1
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
@@ -188,7 +215,7 @@ class VideoMasks:
                 rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
                 if session is None and i % max(1, round(spec.fps / 4)) == 0:
                     searches += 1
-                    anchor = self.detector.locate(rgb, spec, None)
+                    anchor = self.detector.locate(rgb, spec, None, alternatives)
                     if anchor is not None:
                         box, reference = anchor
                         session = self.init(box, (h, w))
@@ -198,31 +225,8 @@ class VideoMasks:
                     if session is not None
                     else np.zeros((h, w), np.uint8)
                 )
-                # Never overwrite the first object's memory with a speculative
-                # re-detection. Keep a separate bridge only while SAM reports
-                # absence. The original identity takes priority when it returns.
-                if alternate is not None:
-                    if mask.max() >= 128:
-                        alternate = None
-                    else:
-                        mask = self.step(alternate, i - alternate_start, rgb)
-                        if mask.max() < 128:
-                            alternate = None
-                retry = max(2, round(spec.fps * 0.6))
-                if reference is not None and (lost + 1) % retry == 0 and mask.max() < 128:
-                    # Let SAM recover on its own first. After a longer absence,
-                    # a new instance must also resemble the original crop.
-                    searches += 1
-                    match = self.detector.locate(rgb, spec, reference)
-                    if match is not None:
-                        fresh = self.init(match[0], (h, w))
-                        candidate = self.step(fresh, 0, rgb)
-                        if np.count_nonzero(candidate >= 128) >= 6:
-                            alternate, alternate_start, mask = fresh, i, candidate
-                            recovery.append(i + 1)
+                mask = review.review(i, rgb, mask, reference, lost)
                 if cv2.countNonZero((mask >= 128).astype(np.uint8)) >= 6:
-                    if alternate is not None:
-                        recovered_frames += 1
                     if first is None:
                         first = i
                     if lost and len(gaps) < 8:
@@ -250,10 +254,12 @@ class VideoMasks:
                 gaps=gaps,
                 model="sam2.1-hiera-tiny",
                 selection="box" if spec.box else "grounding-dino-tiny+siglip",
-                searches=searches,
-                recoveries=len(recovery),
-                reacquired=recovery[:12],
-                recovered_frames=recovered_frames,
+                searches=searches + review.searches,
+                recoveries=len(review.recovered),
+                reacquired=review.recovered[:12],
+                recovered_frames=review.used_frames,
+                identity=review.report(),
+                candidates=alternatives if start == 0 and len(alternatives) > 1 else [],
             )
         finally:
             reader.release()

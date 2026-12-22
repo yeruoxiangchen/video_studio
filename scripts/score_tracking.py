@@ -17,6 +17,18 @@ def summarize_presence(
     intersection = actual & predicted
     union = actual | predicted
     gaps = [r for r in metrics if r["frame"] > 2 and r["frame"] - 1 not in actual]
+    # All Long-RVOS clips here are reconstructed at 5 fps. A new gap
+    # terminates this window even if another appearance is one frame away.
+    hits = {r["frame"] for r in metrics if r["iou"] >= 0.5}
+    streaks = []
+    for gap in gaps:
+        best = current = 0
+        for step in range(gap["frame"], gap["frame"] + 5):
+            if step not in actual:
+                break
+            current = current + 1 if step in hits else 0
+            best = max(best, current)
+        streaks.append(best)
     return dict(
         visible=len(actual),
         absent=count - 1 - len(actual),
@@ -26,6 +38,8 @@ def summarize_presence(
         video_iou=sum(r["iou"] for r in metrics if r["frame"] in intersection) / len(union),
         reappearances=len(gaps),
         recovered=sum(r["iou"] >= 0.5 for r in gaps),
+        within_second=sum(n >= 1 for n in streaks),
+        sustained=sum(n >= 3 for n in streaks),
         initial_iou=metrics[0]["iou"],
     )
 
@@ -52,7 +66,7 @@ def score(folder: Path, row: dict[str, Any]) -> dict[str, Any]:
 
 def aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
-    for split in ("dev", "eval", "all"):
+    for split in ("dev", "eval", "fresh", "all"):
         for mode in ("text", "box"):
             items = [
                 r for r in rows if r["mode"] == mode and (split == "all" or r["split"] == split)
@@ -71,6 +85,8 @@ def aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 "spurious",
                 "reappearances",
                 "recovered",
+                "within_second",
+                "sustained",
                 "hits",
             ):
                 summary[label] = sum(r[label] for r in items)

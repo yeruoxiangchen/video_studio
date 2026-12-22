@@ -30,6 +30,12 @@ EVALUATION = {
     "0a323786a7": "guitar",
     "3c1a33d13b": "black cat",
 }
+FRESH = {
+    "f28ffef32c": "woman in a green sweater",
+    "8b0e20e373": "man in black clothes",
+    "8086f00d3d": "woman in purple clothes",
+    "e29fbdf03c": "woman in white clothes",
+}
 FPS = 5
 
 
@@ -148,9 +154,14 @@ async def run(flags):
     cv2.setNumThreads(1)
     root = flags.corpus
     source = json.loads((root / "meta_expressions.json").read_text())["videos"]
-    table = {"dev": DEVELOPMENT, "eval": EVALUATION, "all": {**DEVELOPMENT, **EVALUATION}}[
-        flags.split
-    ]
+    original = {**DEVELOPMENT, **EVALUATION}
+    table = {
+        "dev": DEVELOPMENT,
+        "eval": EVALUATION,
+        "all": original,
+        "fresh": FRESH,
+        "extended": {**original, **FRESH},
+    }[flags.split]
     flags.out.mkdir(parents=True, exist_ok=False)
     for seq, target in table.items():
         if flags.only and seq not in flags.only:
@@ -174,7 +185,7 @@ async def run(flags):
                 first=first,
                 box=box,
                 frames=len(names),
-                split="dev" if seq in DEVELOPMENT else "eval",
+                split="fresh" if seq in FRESH else "dev" if seq in DEVELOPMENT else "eval",
             )
             print("start", code, len(names), flush=True)
             then = time.monotonic()
@@ -204,7 +215,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("corpus", type=Path)
     cli.add_argument("out", type=Path)
-    cli.add_argument("--split", choices=["dev", "eval", "all"], default="all")
+    cli.add_argument("--split", choices=["dev", "eval", "all", "fresh", "extended"], default="all")
     cli.add_argument("--modes", choices=["box", "text"], nargs="+", default=["box", "text"])
     cli.add_argument("--only", nargs="+")
     asyncio.run(run(cli.parse_args()))

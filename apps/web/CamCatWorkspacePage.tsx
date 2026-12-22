@@ -2037,6 +2037,13 @@ function FinalOutputCard({ workspace }: { workspace: WorkspaceController }) {
             )}
             {workspace.renderResult.result.tracking?.map(t => (
               <p key={t.shot} className="text-sky-200">镜头 {t.shot} · {t.visible} / {t.frames} 帧检测到目标。
+                {t.identity && <>
+                  身份复核 {t.identity.checks} 次，重新捕获 {t.identity.reacquisitions} 次，
+                  切换候选 {t.identity.switches} 次。
+                  {t.identity.events.length > 0 && "重点检查第 " + t.identity.events.map(e =>
+                    (e.frame + t.start_frame - 1) + " 帧（" +
+                    ({replace:"切换",recover:"重捕",review:"存疑"}[e.action]) + "）").join("、") + "。"}
+                </>}
                 {t.gaps.length > 0 && "请复核未检出帧 " + t.gaps.map(([a,b]) =>
                   [a + t.start_frame - 1,b + t.start_frame - 1].join("–")).join("、") + "。"}
                 请检查遮挡和目标身份。</p>

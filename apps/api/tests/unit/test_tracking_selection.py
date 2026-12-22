@@ -5,6 +5,24 @@ import numpy as np
 from services.local_models.subject_choice import choose
 
 
+def test_clothing_with_an_action_can_recall_both_people_for_visual_review() -> None:
+    from services.local_models.subject_choice import grounding_phrase
+
+    assert grounding_phrase("man in yellow shirt raising hand to shade eyes") == (
+        "man in yellow shirt"
+    )
+    assert grounding_phrase("woman wearing a blue coat who is waving") == (
+        "woman wearing a blue coat"
+    )
+    assert grounding_phrase("man in a hat on a boat") == "man in a hat on a boat"
+    assert grounding_phrase("woman in a green sweater") == "woman in a green sweater"
+    assert grounding_phrase("dog catching a ball") == "dog catching a ball"
+    assert grounding_phrase("boy in blue running shoes") == "boy in blue running shoes"
+    assert grounding_phrase("man in a green jacket with his arms raised") == (
+        "man in a green jacket"
+    )
+
+
 def test_nearby_same_class_proposals_can_be_disambiguated_by_appearance():
     boxes = np.array([[10, 0, 55, 55], [80, 0, 120, 55]])
     scores = np.array([0.75, 0.73])
@@ -53,6 +71,20 @@ def test_missing_and_spurious_masks_are_both_counted_in_spatiotemporal_quality()
     assert row["temporal_iou"] == 1 / 3
     assert row["video_iou"] == 0.8 / 3
     assert row["reappearances"] == 1 and row["recovered"] == 0
+
+
+def test_recovery_window_stops_at_next_disappearance_and_counts_sustained_hits() -> None:
+    from scripts.score_tracking import summarize_presence
+
+    metrics = [
+        {"frame": f, "iou": v}
+        for f, v in [(2, 1), (4, 0), (6, 0), (7, 0.7), (8, 0.8), (9, 0.6), (11, 0.8)]
+    ]
+    row = summarize_presence(metrics, {1, 2, 7, 8, 9, 11}, 11)
+    assert row["reappearances"] == 3
+    assert row["recovered"] == 1
+    assert row["within_second"] == 2
+    assert row["sustained"] == 1
 
 
 def test_audit_of_real_films_uses_fixed_locations_independent_of_the_model():

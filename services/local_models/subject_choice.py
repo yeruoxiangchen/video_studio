@@ -5,6 +5,19 @@ import re
 import numpy as np
 
 
+def grounding_phrase(phrase: str) -> str:
+    """Recall people by clothing. Leave transient gestures for crop and video review."""
+    head = re.match(
+        r"^((?:(?:a|the) )?(?:woman|man|person|worker|child|boy|girl) (?:in|wearing) "
+        r"[^,]*?\b(?:shirt|t-shirt|top|hoodie|sweater|coat|jacket|hat|vest|dress|clothes|uniform))"
+        r",?\s+(?:(?:(?:who|that) )?(?:is )?[a-z]+ing\b"
+        r"|with (?:his |her |their )?(?:hands?|arms?) (?:raised|up|folded|crossed)\b)",
+        phrase.strip(),
+        re.I,
+    )
+    return head[1] if head else phrase
+
+
 def subject_extent(phrase: str, boxes: np.ndarray, scores: np.ndarray, chosen: int) -> int:
     """An attribute may select the person while the requested extent is the whole person."""
     if not re.match(

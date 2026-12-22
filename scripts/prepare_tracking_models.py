@@ -1,4 +1,4 @@
-"""Prepare the pinned DINO, SigLIP and SAM 2 bundles outside the repository."""
+"""Prepare pinned Grounding DINO, SigLIP, SAM 2 and DINOv2 bundles outside the repository."""
 
 import argparse
 import hashlib

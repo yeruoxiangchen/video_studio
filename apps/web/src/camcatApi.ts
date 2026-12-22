@@ -171,7 +171,13 @@ export type JobResponse = Omit<JobDto, "status" | "result"> & {
     shotcut_download_url?: string;
     code_backend?: "shotcut" | "remotion";
     shotcut_tools?: string[];
-    tracking?: Array<{shot: number; frames: number; visible: number; longest_gap: number; start_frame: number; gaps: number[][]}>;
+    tracking?: Array<{
+      shot: number; frames: number; visible: number; longest_gap: number; start_frame: number; gaps: number[][];
+      identity?: {
+        model: string; checks: number; switches: number; reacquisitions: number;
+        events: {frame: number; action: "replace" | "recover" | "review"}[];
+      };
+    }>;
     feedback?: Array<{shot: number; selected: number; goal: number; metric: string; status: string;
       trials: Array<{parameter: number; value: number | null}>}>;
     shotcut_plan?: ShotcutPlan;

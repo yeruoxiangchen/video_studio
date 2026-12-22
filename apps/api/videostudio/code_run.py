@@ -58,6 +58,7 @@ from videostudio.preview import Previews
 from videostudio.program import Proposal, execute
 from videostudio.shotcut import Cut, explicit_range, render
 from videostudio.sound import Levels, read_levels
+from videostudio.subject_review import Reselect, audit_selection, corrected_program
 
 
 class Script(StrictModel):
@@ -643,7 +644,7 @@ def screen(
     reviewer: VisualEditReviewer,
     brief: str,
     turn: int,
-) -> Critique:
+) -> Critique | Reselect:
     video, timeline = previews.render(snapshot.model_copy(update={"state": cut.state}))
     unfiltered = video
     effects = cut.effects
@@ -733,10 +734,29 @@ def screen(
             samples = witnesses(unfiltered, video, frames[0], timeline.frame_count, fps)
         prompt = review_context(brief, effects.actions, samples)
         if exported.timeline.get("tracking"):
+            tracks = exported.timeline["tracking"]
+            # Compare a source frame with the same frame of the rendered
+            # preview. Do not infer positions across a cut or time transform.
+            if (
+                len(segments) == len(effects.actions) == len(tracks) == 1
+                and isinstance(frames[0], Tracked)
+                and frames[0].target
+                and tracks[0].get("first") == 1
+            ):
+                correction = audit_selection(
+                    reviewer,
+                    unfiltered,
+                    video,
+                    brief,
+                    tracks[0].get("candidates", []),
+                    tracks[0]["start_frame"] - 1,
+                )
+                if correction:
+                    return correction
             prompt += (
                 "\n按画面核对跟踪对象和是否误遮挡。遮罩输出是有意黑白分割，目标出画允许空遮罩。"
             )
-            prompt += str(exported.timeline["tracking"])[:750]
+            prompt += str(tracks)[:1200]
         for report in exported.timeline.get("feedback", []):
             if report["status"] == "met":
                 value = report["trials"][report["selected"]]["value"]
@@ -914,10 +934,14 @@ def produce(
                         raise
                     data["selection_warning"] = str(exc)
         planned_story = first_story_program(data, len(facts))
+        adjusted: str | None = None
         for turn in range(1, 4):
             step = Attempt(attempt=turn)
+            recovering = adjusted is not None
             try:
-                if planned_story and turn == 1:
+                if adjusted:
+                    source, adjusted = adjusted, None
+                elif planned_story and turn == 1:
                     source = planned_story
                 elif picture_order:
                     inputs = {**data, "shots": reordered_facts(facts, picture_order)}
@@ -961,6 +985,11 @@ def produce(
                     step,
                     partial(screen, snapshot, candidate, previews, reviewer, brief, turn),
                 )
+                if isinstance(review, Reselect):
+                    adjusted = corrected_program(proposal, review.box)
+                    feedback.append(review.observation)
+                    data["repair"] = review.observation
+                    continue
                 if review.correction.strip(" .。").lower() not in {
                     "",
                     "无",
@@ -982,6 +1011,12 @@ def produce(
                     return candidate, revision
             except (CommandConflict, AgentInputError, ValidationError, ValueError) as exc:
                 feedback.append(str(exc)[:260])
+            if recovering:
+                # Never silently fall back to the rejected text target.
+                raise AgentInputError(
+                    f"重选后的成片仍未通过，请指定起始框。{feedback[-1][:240]}",
+                    code="program_rejected",
+                )
             data["repair"] = feedback[-1]
     raise AgentInputError(
         f"三次尝试仍未通过，保留原版本。{feedback[-1][:240]}", code="program_rejected"

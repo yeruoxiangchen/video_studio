@@ -370,9 +370,12 @@ test("tracking and final export feedback on uploaded footage", async ({ page, re
   await checkRender(page, request, first.render_job_id, info.outputPath("tracked.mp4"), 420_000);
   const { result } = await (await request.get(api+"/api/v1/jobs/"+first.render_job_id)).json();
   expect(result.tracking[0].visible).toBeGreaterThan(0);
+  expect(result.tracking[0].identity.model).toBe("dinov2-small");
+  expect(result.tracking[0].identity.checks).toBeGreaterThan(0);
   expect(result.feedback[0].trials.length).toBeGreaterThan(1);
   expect(result.feedback[0].selected).toBeGreaterThan(0);
   await expect(page.getByText(/帧检测到目标/)).toBeVisible();
+  await expect(page.getByText(/身份复核.*次/)).toBeVisible();
   await expect(page.getByText(/细节保留比/)).toBeVisible();
   await page.getByRole("button", {name:"编程剪辑",exact:true}).click();
   const agent = await edit(page, request,

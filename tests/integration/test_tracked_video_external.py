@@ -40,6 +40,9 @@ def test_tracking_and_output_feedback(tmp_path):
         assert all("mask-" not in p and "clip-" not in p for p in z.namelist())
     info = receipt["tracking"][0]
     assert info["frames"] == 36 and info["visible"] >= 30
+    assert info["identity"]["model"] == "dinov2-small"
+    assert info["identity"]["checks"] >= 2
+    assert info["identity"]["switches"] == 0
     trace = receipt["feedback"][0]
     assert 2 <= len(trace["trials"]) <= 3
     assert trace["selected"] > 0
