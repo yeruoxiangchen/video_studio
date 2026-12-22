@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -52,10 +53,12 @@ def mix_command(score: Composition, assets: dict[str, Path], output: Path) -> li
         graph.append(f"[{i}:a:0]" + ",".join(filters) + f"[a{i}]")
     sources = "".join(f"[a{i}]" for i in range(len(score.audio)))
     duration = score.frames / score.fps
+    # Dynamic loudnorm can emit a partial block rounded up to a tenth of a second.
+    samples = round(score.frames * 48000 / score.fps)
     graph.append(
         sources + f"amix=inputs={len(score.audio)}:normalize=0:duration=longest,"
         f"apad,atrim=duration={duration},loudnorm=I=-17:TP=-2.5:LRA=9,"
-        "aresample=48000[mix]"
+        f"aresample=48000,asetpts=N/SR/TB,apad=whole_len={samples},atrim=end_sample={samples}[mix]"
     )
     return [
         *args,
@@ -73,7 +76,9 @@ def mix_command(score: Composition, assets: dict[str, Path], output: Path) -> li
     ]
 
 
-def compose(timeline: Path, media_root: Path, output: Path) -> Delivery:
+def compose(
+    timeline: Path, media_root: Path, output: Path, *, heartbeat: Callable[[], None] = lambda: None
+) -> Delivery:
     """Publish only after a complete, decodable master exists. Never run project-supplied JS."""
     if output.exists():
         raise FileExistsError(output)
@@ -87,7 +92,7 @@ def compose(timeline: Path, media_root: Path, output: Path) -> Delivery:
         project = package / "project"
         project.mkdir(parents=True)
         master = package / "final.mp4"
-        build, cli, browser, run = remotion_runtime(work, lambda: None, 2400)
+        build, cli, browser, run = remotion_runtime(work, heartbeat, 2400)
         script = Path(__file__).with_name("composition.jsx")
         for name, source in assets.items():
             if source.suffix.lower() in {".wav", ".mp3", ".m4a", ".flac", ".glb"}:

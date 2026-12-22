@@ -431,6 +431,94 @@ def upload_video(
     return _video_response(asset, db, job=job)
 
 
+@app.post("/api/v1/narrated-reels", response_model=JobResponse, status_code=202)
+def create_narrated_reel(
+    db: Db,
+    owner_id: Owner,
+    brief: str = Form(..., min_length=1, max_length=12000),
+    voice: UploadFile = File(...),
+    pictures: list[UploadFile] = File(...),
+    music: UploadFile | None = File(None),
+    sounds: list[UploadFile] | None = File(None),
+    duration: float | None = Form(None, ge=1, le=180),
+    vertical: bool = Form(True),
+    fps: int = Form(30),
+) -> JobResponse:
+    from tempfile import TemporaryDirectory
+
+    from videostudio.narrated import Reel
+    from videostudio.reel_job import media_name, validate_upload
+
+    from camcat.rendering.fingerprint import MediaFingerprintError
+
+    if not (1 <= len(pictures) <= 32) or len(sounds or []) > 16:
+        raise HTTPException(422, "请上传 1 至 32 份画面素材，音效最多 16 个。")
+    batch = str(uuid4())
+    expires = expiry_for_upload(datetime.now(UTC))
+    base = f"temporary/{owner_id}/{batch}/"
+    incoming = Path(settings.runtime_dir) / "uploads"
+    incoming.mkdir(parents=True, exist_ok=True)
+    uploading = False
+    try:
+        with TemporaryDirectory(dir=incoming) as directory:
+            media: list[dict[str, Any]] = []
+            size = 0
+
+            def put(file: UploadFile, kind: str) -> str:
+                nonlocal size
+                name = media_name(len(media) + 1, file.filename or "", kind)
+                path = Path(directory) / name
+                n = _copy_upload(file, path, settings.upload_max_bytes - size)
+                validate_upload(path)
+                size += n
+                media.append(dict(filename=name, storage_key=base + name, size_bytes=n))
+                return name
+
+            reel = Reel.model_validate(
+                dict(
+                    brief=brief,
+                    voice=put(voice, "audio"),
+                    pictures=[put(p, "image") for p in pictures],
+                    music=put(music, "audio") if music else None,
+                    sounds=[put(s, "audio") for s in sounds or []],
+                    width=1080 if vertical else 1920,
+                    height=1920 if vertical else 1080,
+                    duration=duration,
+                    fps=fps,
+                )
+            )
+            _enforce_owner_quota(db, owner_id, size)
+            uploading = True
+            for item in media:
+                services.object_store.upload_file(
+                    Path(directory) / item["filename"],
+                    item["storage_key"],
+                    "application/octet-stream",
+                    metadata={"kind": "user-source", "expires-at": expires.isoformat()},
+                )
+            job = JobRepository(db).enqueue(
+                owner_id=owner_id,
+                kind=JobKind.RENDER,
+                payload=dict(
+                    operation="narrate",
+                    batch_id=batch,
+                    expires_at=expires.isoformat(),
+                    source_media=media,
+                    reel=reel.model_dump(),
+                ),
+                expires_at=expires,
+                idempotency_key=f"narrate:{batch}",
+                max_attempts=1,
+            )
+    except Exception as exc:
+        if uploading:
+            services.object_store.delete_prefix(base)
+        elif isinstance(exc, (ValueError, MediaFingerprintError)):
+            raise HTTPException(422, "请检查文件格式、旁白时长及画面帧率。") from exc
+        raise
+    return _job_response(job)
+
+
 @app.post("/api/v1/source-media", response_model=SourceUploadResponse, status_code=202)
 def upload_source_media(
     db: Db,
@@ -649,7 +737,23 @@ def retry_job(job_id: UUID, db: Db, owner_id: Owner) -> JobResponse:
 
 def _job_response(job: Job) -> JobResponse:
     result = dict(job.result) if job.result else None
-    if result and result.get("output_key"):
+    if result and job.payload.get("operation") == "narrate":
+        remaining = (
+            min(3600, int((job.expires_at - utcnow()).total_seconds())) if job.expires_at else 0
+        )
+        if remaining <= 0:
+            result = None
+        else:
+            result["output_url"] = services.object_store.signed_url(
+                result["output_key"], expires_seconds=remaining
+            )
+            result["download_url"] = services.object_store.signed_download_url(
+                result["output_key"], f"film-{job.id}.mp4", expires_seconds=remaining
+            )
+            result["project_url"] = services.object_store.signed_download_url(
+                result["project_key"], f"project-{job.id}.zip", expires_seconds=remaining
+            )
+    elif result and result.get("output_key"):
         result["output_url"] = services.object_store.signed_url(str(result["output_key"]))
         result["download_url"] = services.object_store.signed_download_url(
             str(result["output_key"]), f"video-{job.id}.mp4"

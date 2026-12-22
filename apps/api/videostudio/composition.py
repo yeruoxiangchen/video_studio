@@ -35,6 +35,7 @@ class Layer(Span):
     kind: Literal["fill", "picture", "graphic", "text"]
     source: str | None = None
     offset: Seconds = 0
+    playback_rate: FiniteFloat = Field(default=1, ge=0.1, le=4)
     rect: Rect = (0, 0, 1, 1)
     to_rect: Rect | None = None
     fit: Literal["contain", "cover"] = "cover"
@@ -59,6 +60,12 @@ class Layer(Span):
                 raise ValueError("画面尺寸必须为正且在画布范围附近。")
         if bool(self.source) != (self.kind in ("picture", "graphic")):
             raise ValueError("图片、视频和预渲染图层必须提供文件。")
+        if self.playback_rate != 1 and (
+            not self.source
+            or Path(self.source).suffix.lower() not in {".mp4", ".webm", ".mov"}
+            or self.offset
+        ):
+            raise ValueError("变速画面只支持从片头开始的视频。")
         if self.kind == "text" and not self.text.strip():
             raise ValueError("字幕不能为空。")
         if self.font and self.kind != "text":
@@ -168,7 +175,7 @@ class Composition(StrictModel):
                 if not stream:
                     raise ValueError(f"{item.id} 缺少 {kind} 轨道。")
                 durations[item.source] = float(stream.get("duration", meta["format"]["duration"]))
-            speed = item.speed if isinstance(item, Sound) else 1
+            speed = item.speed if isinstance(item, Sound) else item.playback_rate
             if (
                 item.offset + (item.end - item.start) * speed / self.fps
                 > durations[item.source] + 0.0001
@@ -236,8 +243,9 @@ class Composition(StrictModel):
                 details.update(
                     source=layer.source,
                     source_in_s=layer.offset,
-                    source_out_s=layer.offset + (layer.end - layer.start) / fps,
-                    speed=1,
+                    source_out_s=layer.offset
+                    + (layer.end - layer.start) * layer.playback_rate / fps,
+                    speed=layer.playback_rate,
                     role="full_frame" if layer.rect == (0, 0, 1, 1) else "overlay",
                 )
             if group != "text" and layer.text:

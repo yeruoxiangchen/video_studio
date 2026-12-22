@@ -295,6 +295,10 @@ class Worker:
             if job.kind == JobKind.ANALYZE_SOURCE:
                 return self.analyze_source(job, repository)
             if job.kind == JobKind.RENDER:
+                if job.payload.get("operation") == "narrate":
+                    from videostudio.reel_job import run_job
+
+                    return run_job(job, repository, self.object_store, job_dir, self.settings)
                 if job.payload.get("operation") == "repair_generated_shot":
                     from camcat.services.shot_repair import render_shot_effect
 
@@ -326,7 +330,11 @@ class Worker:
                 return result
             raise ValueError(f"unsupported job kind: {job.kind}")
         finally:
-            if job.kind != JobKind.RENDER or job.payload.get("renderer") == "shotcut":
+            if (
+                job.kind != JobKind.RENDER
+                or job.payload.get("renderer") == "shotcut"
+                or job.payload.get("operation") == "narrate"
+            ):
                 shutil.rmtree(job_dir, ignore_errors=True)
 
     def _source_visual(

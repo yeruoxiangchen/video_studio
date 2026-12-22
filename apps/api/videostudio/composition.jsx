@@ -47,7 +47,7 @@ function Layer({layer: l}) {
   );
   const props = {style: {...style,objectFit:l.fit}, src:staticFile(l.source)};
   if (/\.(mp4|mov|webm)$/i.test(l.source)) {
-    return <OffthreadVideo {...props} muted trimBefore={Math.round(l.offset*fps)} />;
+    return <OffthreadVideo {...props} playbackRate={l.playback_rate ?? 1} muted trimBefore={Math.round(l.offset*fps)} />;
   }
   return <Img {...props} />;
 }

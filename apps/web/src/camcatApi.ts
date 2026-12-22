@@ -365,6 +365,10 @@ export function createCamCatApiClient({ baseUrl, userId, fetchImpl = fetch }: Cl
       });
     },
 
+    createNarratedReel(body: FormData) {
+      return requestJson<JobResponse>("/api/v1/narrated-reels", { method: "POST", body });
+    },
+
     getJob(jobId: string) {
       return requestJson<JobResponse>(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { method: "GET" });
     },

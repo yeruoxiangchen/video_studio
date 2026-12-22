@@ -30,6 +30,10 @@ def _parser() -> argparse.ArgumentParser:
     init.add_argument("--session", required=True, type=Path, help="新建的草稿 JSON 路径")
     init.add_argument("--media-root", required=True, type=Path, help="素材根目录")
     init.add_argument("--video", required=True, action="append", help="相对路径，可重复")
+    narrated = commands.add_parser("narrate", help="根据旁白和多素材自动分镜、合成和审片")
+    narrated.add_argument("--reel", required=True, type=Path)
+    narrated.add_argument("--media-root", required=True, type=Path)
+    narrated.add_argument("--output-dir", required=True, type=Path)
     retime = commands.add_parser("retime", help="用自然语言调整单层文字出现时机，另存时间线")
     retime.add_argument("--timeline", type=Path, required=True)
     retime.add_argument("--instruction", required=True)
@@ -116,6 +120,28 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _run(args: argparse.Namespace) -> BaseModel | None:
+    if args.command == "narrate":
+        from camcat.config import get_settings
+        from camcat.services.providers import ProviderError
+
+        from videostudio.narrated import Reel
+        from videostudio.reel import narrate
+
+        try:
+            return narrate(
+                Reel.model_validate_json(args.reel.read_bytes()),
+                args.media_root,
+                args.output_dir,
+                get_settings(),
+            )
+        except FileExistsError as exc:
+            raise ResolveError("output_exists", "请指定新的输出目录。") from exc
+        except ProviderError as exc:
+            raise ResolveError(
+                "narration_provider", "请检查旁白转录、视觉分析与剪辑模型。"
+            ) from exc
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise ResolveError("narration_failed", str(exc)) from exc
     if args.command == "retime":
         from camcat.config import get_settings
         from camcat.services.providers import ProviderError, QwenChatClient

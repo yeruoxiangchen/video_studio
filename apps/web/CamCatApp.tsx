@@ -23,6 +23,8 @@ import {
   type ProjectWithSessions,
 } from "./src/camcatApi";
 
+import { NarratedDialog } from "./src/NarratedDialog";
+
 type ProjectCreationMode = "edit" | "generate";
 type OpenWorkspace = {
   project: ProjectResponse;
@@ -51,6 +53,7 @@ export default function CamCatApp() {
   const [error, setError] = useState<string>();
   const [filter, setFilter] = useState("");
   const [order, setOrder] = useState("recent");
+  const [narrating, setNarrating] = useState(false);
   const [creationMode, setCreationMode] = useState<ProjectCreationMode>();
 
   const reload = useCallback(async () => {
@@ -128,11 +131,13 @@ export default function CamCatApp() {
       error={error}
       onRefresh={() => void reload()}
       onCreate={() => setCreationMode("edit")}
+      onNarrate={() => setNarrating(true)}
       onGenerate={() => setCreationMode("generate")}
       onOpen={(project, session) => setOpenWorkspace({ project, session })}
       onNavigateProduct={openProductPage}
       onDeleteSession={(projectId, sessionId) => void removeSession(projectId, sessionId)}
     >
+      {narrating && <NarratedDialog api={api} storageKey={`vid:reel:${userId}`} onClose={() => setNarrating(false)}/>}
       {creationMode && (
         <CreateProjectDialog
           mode={creationMode}
@@ -158,6 +163,7 @@ function ProjectHomePage({
   onRefresh,
   onCreate,
   onGenerate,
+  onNarrate,
   onOpen,
   onNavigateProduct,
   onDeleteSession,
@@ -173,6 +179,7 @@ function ProjectHomePage({
   onRefresh: () => void;
   onCreate: () => void;
   onGenerate: () => void;
+  onNarrate: () => void;
   onOpen: (project: ProjectResponse, session?: EditingSessionResponse) => void;
   onNavigateProduct: (page: ProductPage) => void;
   onDeleteSession: (projectId: string, sessionId: string) => void;
@@ -193,6 +200,7 @@ function ProjectHomePage({
       <div className="flex h-full w-full flex-col">
         <header data-testid="app-header" className="home-header">
           <div className="studio-brand"><CamCatMark className="h-7 w-7" />剪辑工作台</div>
+          <button type="button" className="home-button" onClick={onNarrate}>旁白成片</button>
           <button type="button" className="home-button" onClick={onGenerate}><Clapperboard />生成视频</button>
           <button type="button" className="home-button create" onClick={onCreate}><Plus />新建项目</button>
         </header>

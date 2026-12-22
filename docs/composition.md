@@ -1,6 +1,6 @@
 # 用代码剪一条有旁白的短片
 
-本机 Code Agent 可以把镜头、图片、字体、预渲染的 3D 图层和多轨音频编排到同一份 JSON。执行 `videostudio compose` 会生成成片、剪辑决策表和可再编辑的时间线。它使用项目已有的 Remotion 运行时和 FFmpeg。Web 的「编程剪辑」继续处理视频工程和 Shotcut 操作，混合素材时间线使用本地命令入口。
+本机 Code Agent 可以把镜头、图片、字体、预渲染的 3D 图层和多轨音频编排到同一份 JSON。执行 `videostudio compose` 会生成成片、剪辑决策表和可再编辑的时间线。它使用项目已有的 Remotion 运行时和 FFmpeg。Web 的「编程剪辑」继续处理视频工程和 Shotcut 操作，有现成录音时，可从首页或命令行使用[旁白成片](narrated.md)自动编排混合素材时间线。
 
 ## 运行一个三秒示例
 
