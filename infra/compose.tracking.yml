@@ -1,0 +1,8 @@
+# Set the trusted address as seen by the API and the isolated render worker.
+x-tracking: &tracking
+  environment:
+    VIDEOSTUDIO_TRACK_URL: ${VIDEOSTUDIO_TRACK_URL:?Set VIDEOSTUDIO_TRACK_URL to the local tracking service}
+services:
+  api: *tracking
+  worker: *tracking
+  render-worker: *tracking

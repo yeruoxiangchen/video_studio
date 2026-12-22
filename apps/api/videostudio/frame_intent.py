@@ -5,14 +5,14 @@ import re
 from collections.abc import Sequence
 
 from camcat.agent.errors import AgentInputError
-from camcat.domain.frame_effect import Box, FrameAction, Region, Speed, Window
+from camcat.domain.frame_effect import Box, FrameAction, Region, Speed, Tracked, Window
 from camcat.domain.shotcut import Action
 from camcat.editing.text import instruction_clauses, negated_prefix
 
 FRAME_REQUEST = (
     r"马赛克|模糊|虚化|背景黑白|黑白|去色|反色|锐化|降噪|暗角|复古|褐色|旋转|翻转|镜像"
     r"|定格|变速|倍速|加速|慢放|倒放|推近|拉远|放大|缩放|画中画|抠像|抠图|绿幕|换背景"
-    r"|饱和度|对比度|伽马"
+    r"|饱和度|对比度|伽马|跟踪|追踪|打码|遮罩|掩膜"
     r"|\b(?:mono|mosaic|blur|grayscale|zoom|pip|speed|hflip|"
     r"mirror|freeze|reverse|rotate|chroma key)\b"
 )
@@ -47,6 +47,27 @@ def frame_arguments(brief: str) -> dict[str, int | float]:
         direction = -1 if re.search("暗|降低", brightness[1]) else 1
         args["gain"] = round(1 + direction * float(brightness[2]) / 100, 9)
     return args
+
+
+def requested_targets(brief: str) -> dict[str, float]:
+    """Only bind an absolute goal. Relative brightness changes use a fixed gain."""
+    patterns = {
+        "target_luma": (
+            r"(?:目标(?:平均)?亮度|平均亮度|亮度目标)" r"(?:调至|调到|达到|设为|控制在|为|是)?"
+        ),
+        "target_detail": r"(?:细节保留(?:比例|比|率)?|保留细节)(?:上限为?|最多|不超过|低于|为)?",
+    }
+    result = {}
+    for key, pattern in patterns.items():
+        values = [
+            round(float(m[1]) / 100, 9)
+            for clause, _ in instruction_clauses(brief)
+            for m in re.finditer(pattern + r"\s*(\d+(?:\.\d+)?)\s*[%％]", clause)
+            if not negated_prefix(clause[: m.start()])
+        ]
+        if len(values) == 1:
+            result[key] = values[0]
+    return result
 
 
 def moves(brief: str) -> dict[str, float]:
@@ -96,7 +117,7 @@ def _targets(clause: str, ops: list[FrameAction]) -> list[FrameAction]:
     names = [key for key, pattern in TARGETS.items() if re.search(pattern, clause)]
     if len(names) != 1 or "背景" in clause:
         return ops
-    return [op for op in ops if op.tool == names[0]]
+    return [op for op in ops if op.tool in (names[0], "track_" + names[0])]
 
 
 def _check_position(clause: str, ops: list[FrameAction]) -> None:
@@ -104,7 +125,7 @@ def _check_position(clause: str, ops: list[FrameAction]) -> None:
     if (
         not match
         or negated_prefix(clause[: match.start()])
-        or re.search("移动|移到|移至|从.+到.+角|取消|清除|背景", clause)
+        or re.search("移动|移到|移至|从.+到.+角|取消|清除|背景|跟踪|追踪", clause)
     ):
         return
     boxes = [op for op in ops if isinstance(op, Box)]
@@ -131,6 +152,35 @@ def _match_time(op: Window, start: float, end: float, fps: float) -> bool:
 
 def check_windows(brief: str, actions: Sequence[Action], fps: float = 30) -> None:
     all_ops = [a for a in actions if isinstance(a, FrameAction)]
+    for name, value in requested_targets(brief).items():
+        if not any(getattr(a, name, None) == value for a in all_ops):
+            raise AgentInputError(
+                f"请把成片目标 {name}={value:g} 写入对应的 edit 操作。",
+                code="program_feedback",
+            )
+    tracking = any(
+        not negated_prefix(clause[: match.start()])
+        for clause, _ in instruction_clauses(brief)
+        for match in re.finditer(r"跟踪|追踪|跟随.{0,12}打码|精准分割|精细分割", clause)
+        if not re.search("取消|停止|清除", clause)
+    )
+    if tracking:
+        wanted = None
+        for pattern, name in [
+            ("打码|马赛克", "track_mosaic"),
+            ("遮罩|掩膜", "track_matte"),
+            ("背景.{0,5}(?:黑白|去色)", "track_pop"),
+            ("背景.{0,5}(?:模糊|虚化)|虚化背景", "track_focus"),
+            ("模糊", "track_blur"),
+        ]:
+            if re.search(pattern, brief):
+                wanted = name
+                break
+        if not any(isinstance(a, Tracked) and wanted in (None, a.tool) for a in all_ops):
+            raise AgentInputError(
+                f"请用 {wanted or 'track_ 系列跟踪工具'}，target 填目标的英文描述。",
+                code="program_tracking",
+            )
     path = moves(brief)
     if path and not any(
         isinstance(op, Box) and all(getattr(op, k) == v for k, v in path.items()) for op in all_ops
@@ -181,7 +231,13 @@ def check_windows(brief: str, actions: Sequence[Action], fps: float = 30) -> Non
             ):
                 local = tool == "mosaic" and re.search("局部|区域|左上|右上|左下|右下", clause)
                 if not any(
-                    a.tool == tool and (not local or (isinstance(a, Region) and a.w * a.h < 1))
+                    (a.tool == tool and (not local or (isinstance(a, Region) and a.w * a.h < 1)))
+                    or a.tool
+                    == {
+                        "mosaic": "track_mosaic",
+                        "background_blur": "track_focus",
+                        "background_gray": "track_pop",
+                    }.get(tool)
                     for a in frame_ops
                 ):
                     raise AgentInputError(

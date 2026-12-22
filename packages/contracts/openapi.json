@@ -9629,6 +9629,19 @@
             "const": "grade",
             "title": "Tool"
           },
+          "target_luma": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 0.95,
+                "minimum": 0.05
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Luma"
+          },
           "gain": {
             "type": "number",
             "maximum": 3.0,
@@ -10780,6 +10793,9 @@
                   "$ref": "#/components/schemas/Region"
                 },
                 {
+                  "$ref": "#/components/schemas/Tracked"
+                },
+                {
                   "$ref": "#/components/schemas/Zoom"
                 },
                 {
@@ -10830,6 +10846,11 @@
                   "speed": "#/components/schemas/Speed",
                   "split_clip": "#/components/schemas/Split",
                   "title": "#/components/schemas/Title",
+                  "track_blur": "#/components/schemas/Tracked",
+                  "track_focus": "#/components/schemas/Tracked",
+                  "track_matte": "#/components/schemas/Tracked",
+                  "track_mosaic": "#/components/schemas/Tracked",
+                  "track_pop": "#/components/schemas/Tracked",
                   "trim_clip": "#/components/schemas/Trim",
                   "vignette": "#/components/schemas/Look",
                   "vintage": "#/components/schemas/Look",
@@ -11131,6 +11152,19 @@
             "minimum": 2.0,
             "title": "Strength",
             "default": 16
+          },
+          "target_detail": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 0.95,
+                "minimum": 0.05
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Detail"
           }
         },
         "additionalProperties": false,
@@ -12469,6 +12503,196 @@
           "text"
         ],
         "title": "Title"
+      },
+      "Tracked": {
+        "properties": {
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "first_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Frame"
+          },
+          "last_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Frame"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "tool": {
+            "type": "string",
+            "enum": [
+              "track_matte",
+              "track_mosaic",
+              "track_blur",
+              "track_pop",
+              "track_focus"
+            ],
+            "title": "Tool"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "pick": {
+            "type": "string",
+            "enum": [
+              "best",
+              "left",
+              "right",
+              "largest"
+            ],
+            "title": "Pick",
+            "default": "best"
+          },
+          "x": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "X"
+          },
+          "y": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Y"
+          },
+          "w": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "W"
+          },
+          "h": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "H"
+          },
+          "strength": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 96.0,
+                "minimum": 2.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strength"
+          },
+          "target_detail": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 0.95,
+                "minimum": 0.05
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Detail"
+          },
+          "pad": {
+            "type": "integer",
+            "maximum": 48.0,
+            "minimum": 0.0,
+            "title": "Pad",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "shot",
+          "tool"
+        ],
+        "title": "Tracked",
+        "description": "One subject, described in words or selected on the first active frame."
       },
       "Transform": {
         "properties": {

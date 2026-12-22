@@ -17,7 +17,15 @@ from camcat.agent.scoped_edit import _explicit_positions
 from camcat.agent.storyboard import StoryboardSlot, storyboard_slots
 from camcat.agent.video_generation import explicit_camera_slide
 from camcat.agent.visual_edit import VisualVerdict, primary_segments
-from camcat.domain.frame_effect import FRAME_TOOLS, FrameAction, Grade, Layer, Region, Speed
+from camcat.domain.frame_effect import (
+    FRAME_TOOLS,
+    FrameAction,
+    Grade,
+    Layer,
+    Region,
+    Speed,
+    Tracked,
+)
 from camcat.domain.project import EditingProjectV2, StrictModel, TextTrack
 from camcat.domain.reducer import CommandConflict
 from camcat.domain.shotcut import Blend, Brightness, CodeRevision, Crop, Plan, Title
@@ -37,7 +45,14 @@ from videostudio.code_sequence import (
     reconstruct_story,
 )
 from videostudio.delivery import authorized
-from videostudio.frame_intent import FRAME_REQUEST, FRAMES, check_windows, frame_arguments, moves
+from videostudio.frame_intent import (
+    FRAME_REQUEST,
+    FRAMES,
+    check_windows,
+    frame_arguments,
+    moves,
+    requested_targets,
+)
 from videostudio.frame_review import review_context, witnesses
 from videostudio.preview import Previews
 from videostudio.program import Proposal, execute
@@ -661,6 +676,13 @@ def screen(
                 if isinstance(a, Crop)
                 else a.model_copy(update={"strength": max(2, round(a.strength * scale))})
                 if isinstance(a, Region)
+                else a.model_copy(
+                    update={
+                        "strength": max(2, round(a.strength * scale)) if a.strength else None,
+                        "pad": min(48, round(a.pad * scale)),
+                    }
+                )
+                if isinstance(a, Tracked)
                 else a
                 for a in effects.actions
             ]
@@ -672,7 +694,7 @@ def screen(
             width=timeline.canvas.width,
             height=timeline.canvas.height,
             fps=fps,
-            timeout=160,
+            timeout=900 if any(isinstance(a, Tracked) for a in plan.actions) else 160,
         )
         overlap = [a.duration_s for a in plan.actions if isinstance(a, Blend)]
         base_count = timeline.frame_count
@@ -710,6 +732,23 @@ def screen(
         ):
             samples = witnesses(unfiltered, video, frames[0], timeline.frame_count, fps)
         prompt = review_context(brief, effects.actions, samples)
+        if exported.timeline.get("tracking"):
+            prompt += (
+                "\n按画面核对跟踪对象和是否误遮挡。遮罩输出是有意黑白分割，目标出画允许空遮罩。"
+            )
+            prompt += str(exported.timeline["tracking"])[:750]
+        for report in exported.timeline.get("feedback", []):
+            if report["status"] == "met":
+                value = report["trials"][report["selected"]]["value"]
+                metric = "平均亮度" if report["metric"] == "luma" else "细节保留比例"
+                prompt += (
+                    f"\n第 {report['shot']} 镜头导出的成片实测{metric}为 {value:.2%}，"
+                    f"已达到用户指定目标 {report['goal']:.2%}。该数值由视频解码测量决定。"
+                    "请保留已达标的设置。只在主体选错或画面出现明确损坏时提出修正，"
+                    "不要根据个别采样帧的明暗或个人偏好要求重新调节。"
+                )
+            else:
+                prompt += "\n成片测量结果 " + str(report)[:450]
     slots = storyboard_slots(brief) if is_sequence(brief) and not effects.actions else []
     motion_issue = None
     if len(primary_segments(cut.state)) == 1 and (slide := explicit_camera_slide(brief)):
@@ -793,6 +832,12 @@ def produce(
         }
         if pan := moves(brief):
             data["required_box_parameters"] = pan
+        if targets := requested_targets(brief):
+            data["required_feedback_parameters"] = targets
+            data["feedback_rule"] = (
+                "在相应的 edit 中原样写入目标比例。平均亮度用 grade 的 target_luma，"
+                "模糊或马赛克用 target_detail。由导出后的实测结果自动调节强度。"
+            )
         if fixed := frame_arguments(brief):
             data["required_frame_parameters"] = fixed
             data["parameter_rule"] = (

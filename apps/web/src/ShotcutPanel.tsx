@@ -52,9 +52,14 @@ export function ShotcutPanel({ disabled, submit, previous }: {
     const action: ShotcutAction = { tool };
     for (const [key, , initial] of fields) {
       const raw = String(data.get(key) ?? "");
-      if (initial === null && !raw.trim()) continue;
+      if ((initial === null || key === "target") && !raw.trim()) continue;
       if (!raw.trim()) return setError("请填入文字或参数。");
       action[key] = typeof initial === "string" ? raw : Number(raw);
+    }
+    if (tool.startsWith("track_")) {
+      const coords = ["x", "y", "w", "h"].filter(key => key in action).length;
+      if (action.target ? coords > 0 : coords !== 4 || action.pick !== "best")
+        return setError("请只填英文目标描述，或者只填完整起始框并使用默认选择。");
     }
     if (Number(action.last_frame) < Number(action.first_frame)) return setError("末帧不得早于首帧。");
     if (action.source_shot === action.shot && "source_shot" in action) return setError("请选用另一个镜头作为图层。");
@@ -118,10 +123,17 @@ export function ShotcutPanel({ disabled, submit, previous }: {
           <div className="my-3 grid grid-cols-2 gap-3" key={tool + String(editing)}>
             {fields.map(([key, label, initial, min, max, step]) => (
               <label key={key} className={key === "text" ? "col-span-2 text-xs" : "text-xs text-zinc-300"}>{label}
-                <input type={typeof initial === "string" ? "text" : "number"} name={key}
-                  min={min} max={max ?? 86400} maxLength={256} step={step ?? 0.001}
-                  defaultValue={(editing == null ? initial : actions[editing]?.[key] ?? initial) ?? ""} required={initial !== null}
-                  className="mt-1 block w-full rounded-lg border border-zinc-700 bg-black/40 p-2 text-sm text-white" />
+                {key === "pick" ? (
+                  <select name={key} defaultValue={editing == null ? "best" : actions[editing]?.[key] ?? "best"}
+                    className="mt-1 block w-full rounded-lg border border-zinc-700 bg-black/40 p-2 text-sm text-white">
+                    <option value="best">最匹配</option><option value="left">最靠左</option>
+                    <option value="right">最靠右</option><option value="largest">面积最大</option>
+                  </select>
+                ) : <input type={typeof initial === "string" ? "text" : "number"} name={key}
+                  min={min} max={max ?? 86400} maxLength={key === "target" ? 120 : 256} step={step ?? 0.001}
+                  defaultValue={(editing == null ? initial : actions[editing]?.[key] ?? initial) ?? ""}
+                  required={initial !== null && key !== "target"}
+                  className="mt-1 block w-full rounded-lg border border-zinc-700 bg-black/40 p-2 text-sm text-white" />}
               </label>
             ))}
           </div>

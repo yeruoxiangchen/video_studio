@@ -47,6 +47,7 @@ from mcp.client.stdio import stdio_client
 from pydantic import Field
 
 from videostudio.frame_intent import check_windows
+from videostudio.tracking import MaskStore
 
 
 def requested(instruction: str) -> bool:
@@ -313,6 +314,7 @@ async def execute(
     height: int,
     fps: float,
     tools: list[str],
+    masks: MaskStore,
 ) -> dict[str, Any]:
     env = {
         k: os.environ[k]
@@ -381,7 +383,9 @@ async def execute(
                     spans = [(c["clip_path"], c["in_s"], c["out_s"]) for c in timeline["clips"]]
                     if any(s[0] not in allowed for s in spans):
                         raise ValueError("Shotcut 引用了未知素材。")
-                spans, mapping = await materialize(root, spans, frame_ops, width, height, fps)
+                spans, mapping = await materialize(
+                    root, spans, frame_ops, width, height, fps, masks
+                )
                 actions = []
                 for item in plan.actions:
                     if isinstance(item, (Window, Trim, Drop, Split, Remove, Move)):
@@ -416,6 +420,7 @@ def render(
     fps: float,
     timeout: float = 600,
     heartbeat: Callable[[], None] | None = None,
+    on_trial: Callable[[Path, int], None] | None = None,
 ) -> Export:
     if not cuts or not 0 < fps <= 240 or width % 2 or height % 2:
         raise ValueError("缺少视频或输出规格无效。")
@@ -444,7 +449,14 @@ def render(
 
     async def run() -> dict[str, Any]:
         async with asyncio.timeout(timeout):
-            task = asyncio.create_task(execute(root, spans, plan, width, height, fps, tools))
+            from videostudio.feedback import reviewed_render
+
+            async def candidate(folder: Path, options: Plan, masks: MaskStore) -> dict[str, Any]:
+                return await execute(folder, spans, options, width, height, fps, tools, masks)
+
+            task = asyncio.create_task(
+                reviewed_render(root, plan, width, height, fps, candidate, on_trial)
+            )
             try:
                 while not task.done():
                     done, _ = await asyncio.wait({task}, timeout=20)
@@ -498,6 +510,10 @@ def render(
         receipt = root / "frame-effects.json"
         if receipt.is_file():
             z.write(receipt, receipt.name)
+            evidence = json.loads(receipt.read_text())
+            for key in ("tracking", "feedback"):
+                if evidence.get(key):
+                    timeline[key] = evidence[key]
         for name in [
             *lookup.values(),
             *(p.relative_to(root).as_posix() for p in sorted(media.glob("fx-*.mp4"))),

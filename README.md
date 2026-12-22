@@ -1,5 +1,7 @@
 # VideoStudio
 
+[目标跟踪与成片反馈](docs/tracking.md)支持按文字或起始框选择主体、按轮廓打码或保色、导出遮罩，并根据实际导出的视频自动调整强度或亮度。页面和 Shotcut 工程中都能查看处理记录。
+
 [逐帧视频处理](docs/video-processing.md)支持局部调色、移动马赛克、人像背景、画中画和音画变速。可在面板中指定参数或让 Agent 写剪辑程序。文档中附成片评测命令。
 
 [VideoStudio 编程剪辑](docs/code-agent.md)支持根据素材编写 Python、预览审片、继续修改，并导出 Shotcut 和 Remotion 工程。

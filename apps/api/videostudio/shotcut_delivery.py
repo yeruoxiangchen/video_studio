@@ -124,6 +124,8 @@ def publish(
             "renderer": revision.backend if revision else "shotcut",
             **({"code_backend": revision.backend} if revision else {}),
             "shotcut_tools": result.tools,
+            "tracking": result.timeline.get("tracking", []),
+            "feedback": result.timeline.get("feedback", []),
             "shotcut_plan": plan.model_dump(mode="json"),
             "shotcut_archive_key": archive_key,
             "shotcut_expires_at": expires_at.isoformat() if expires_at else None,

@@ -35,7 +35,7 @@ async function edit(page: Page, request: APIRequestContext, text: string, versio
     node.node_name === "review_cut")?.cut_review };
 }
 
-async function checkRender(page: Page, request: APIRequestContext, jobId: string, path: string) {
+async function checkRender(page: Page, request: APIRequestContext, jobId: string, path: string, timeout = 150_000) {
   expect(jobId).toBeTruthy();
   const read = async () => (await request.get(api + "/api/v1/jobs/" + jobId)).json();
   await expect.poll(async () => {
@@ -44,7 +44,7 @@ async function checkRender(page: Page, request: APIRequestContext, jobId: string
       throw Error(JSON.stringify(job.error));
     }
     return job.status;
-  }, {timeout: 150_000}).toBe("succeeded");
+  }, {timeout}).toBe("succeeded");
   const { result } = await read();
   expect(result.full_decode_succeeds).toBe(true);
   expect(result.actual_frames).toBe(result.expected_frames);
@@ -351,4 +351,34 @@ test("single frame effects reach the MP4 through both the form and Code Agent", 
   const agent = await edit(page,request,"只把第一个镜头的第 36 帧变成黑白，保留其他帧和完整原声，导出视频。");
   expect(agent.session.state.metadata.code_revision.source).toContain("first_frame");
   await check(agent.render_job_id,36);
+});
+
+test("tracking and final export feedback on uploaded footage", async ({ page, request }, info) => {
+  test.skip(!media || process.env.VIDEOSTUDIO_TRACK_TEST !== "1");
+  test.setTimeout(720_000);
+  await enterUploadedProject(page, request);
+  await page.getByRole("button", {name:"Shotcut 直接处理"}).click();
+  await page.getByLabel("处理方式").selectOption("track_blur");
+  await page.getByLabel("目标英文描述").fill("human face");
+  await page.getByLabel("强度（留空自动调）").fill("3");
+  await page.getByLabel("细节保留上限").fill("0.45");
+  await page.getByRole("button", {name:"添加操作"}).click();
+  const stream = page.waitForResponse(r => r.url().endsWith("/agent/stream") && r.request().method()==="POST");
+  await page.getByRole("button", {name:"按参数导出"}).click();
+  const events = await (await stream).text();
+  const first = JSON.parse(/event: completed\r?\ndata: (.+)/.exec(events)![1]);
+  await checkRender(page, request, first.render_job_id, info.outputPath("tracked.mp4"), 420_000);
+  const { result } = await (await request.get(api+"/api/v1/jobs/"+first.render_job_id)).json();
+  expect(result.tracking[0].visible).toBeGreaterThan(0);
+  expect(result.feedback[0].trials.length).toBeGreaterThan(1);
+  expect(result.feedback[0].selected).toBeGreaterThan(0);
+  await expect(page.getByText(/帧检测到目标/)).toBeVisible();
+  await expect(page.getByText(/细节保留比/)).toBeVisible();
+  await page.getByRole("button", {name:"编程剪辑",exact:true}).click();
+  const agent = await edit(page, request,
+    "在镜头1中跟踪画面中的人，保留这个人的原色，背景变成黑白。导出视频。");
+  expect(agent.session.state.metadata.code_revision.source).toContain("track_pop");
+  await checkRender(page, request, agent.render_job_id, info.outputPath("tracked-agent.mp4"), 420_000);
+  const last=await (await request.get(api+"/api/v1/jobs/"+agent.render_job_id)).json();
+  expect(last.result.tracking[0].visible).toBeGreaterThan(0);
 });

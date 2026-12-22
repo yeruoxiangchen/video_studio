@@ -1,5 +1,7 @@
 # VideoStudio 逐帧处理与成片验收
 
+要跟随物体轮廓处理画面，或按成片反馈调亮度、模糊和打码强度，参见 [目标跟踪与成片反馈](tracking.md)。
+
 ## 直接使用
 
 上传视频后进入编辑计划。选「Shotcut 直接处理」，在「处理方式」里选效果。「应用范围」可选整个镜头、单帧、指定帧段或镜头内秒数。点击「添加操作」后按参数导出。也可以开启「编程剪辑」，直接输入需求。
@@ -32,6 +34,7 @@
 | 操作 | 主要参数 |
 | --- | --- |
 | `grade` | `gain`、`contrast`、`saturation` 为 0–3 倍，`gamma` 为 0.1–4，默认均为 1 |
+| `track_blur`、`track_mosaic`、`track_pop`、`track_focus`、`track_matte` | 按描述或起始框跟踪单一主体。依次为模糊目标、马赛克、保留主体颜色、虚化背景、输出黑白遮罩。需启动[跟踪服务](tracking.md) |
 | `mono`、`invert`、`sepia`、`vintage`、`sharpen`、`denoise`、`vignette` | 黑白、反色、褐色、复古、锐化、降噪、暗角 |
 | `blur`、`mosaic` | `strength` 为 2–96 的整数，表示输出像素尺度。矩形由左上角 `x,y` 与宽高 `w,h` 定义，均为画面比例。可填 `to_x,to_y` 线性移动。运动轨迹由端点决定 |
 | `mirror`、`flip`、`rotate`、`zoom` | 左右镜像、上下翻转、顺时针从 `degrees` 到 `end_degrees`、围绕 `x,y` 从 `start_zoom` 到 `end_zoom` 放大 1–8 倍。旋转保持画布大小 |
@@ -41,7 +44,7 @@
 
 ### 外部依赖
 
-时间线、转场、标题和最终渲染经第三方 [shotcut-mcp](https://github.com/NoBanks/shotcut-mcp) 与 MLT 执行。VideoStudio 把受限操作编译成 FFmpeg 滤镜，模型没有任意滤镜、文件路径或命令执行接口。非人像处理只需已有依赖。人像背景处理另需 [OpenCV Zoo PP-HumanSeg](https://huggingface.co/opencv/human_segmentation_pphumanseg) 的 ONNX 权重。
+时间线、转场、标题和最终渲染经第三方 [shotcut-mcp](https://github.com/NoBanks/shotcut-mcp) 与 MLT 执行。VideoStudio 把受限操作编译成 FFmpeg 滤镜，模型没有任意滤镜、文件路径或命令执行接口。普通滤镜只需已有依赖。人像背景处理另需 [OpenCV Zoo PP-HumanSeg](https://huggingface.co/opencv/human_segmentation_pphumanseg) 的 ONNX 权重。
 
 ```bash
 MODEL=$(python scripts/prepare_portrait_model.py /data/zjr/videostudio/models)

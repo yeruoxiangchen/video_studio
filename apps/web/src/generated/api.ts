@@ -242,6 +242,7 @@ export type Grade = {
   "start_s"?: number | null;
   "end_s"?: number | null;
   "tool": "grade";
+  "target_luma"?: number | null;
   "gain"?: number;
   "contrast"?: number;
   "saturation"?: number;
@@ -402,7 +403,7 @@ export type PageResponse = {
 };
 
 export type Plan = {
-  "actions": Array<Trim | Drop | Split | Remove | Move | Blend | Fade | Brightness | Gain | Crop | Title | Look | Grade | Region | Zoom | Rotate | Layer | Speed | AudioGain>;
+  "actions": Array<Trim | Drop | Split | Remove | Move | Blend | Fade | Brightness | Gain | Crop | Title | Look | Grade | Region | Tracked | Zoom | Rotate | Layer | Speed | AudioGain>;
 };
 
 export type ProjectResponse = {
@@ -446,6 +447,7 @@ export type Region = {
   "to_y"?: number | null;
   "tool": "blur" | "mosaic";
   "strength"?: number;
+  "target_detail"?: number | null;
 };
 
 export type RegisterSource = {
@@ -701,6 +703,24 @@ export type Title = {
   "start_s": number;
   "end_s": number;
   "text": string;
+};
+
+export type Tracked = {
+  "shot": number;
+  "first_frame"?: number | null;
+  "last_frame"?: number | null;
+  "start_s"?: number | null;
+  "end_s"?: number | null;
+  "tool": "track_matte" | "track_mosaic" | "track_blur" | "track_pop" | "track_focus";
+  "target"?: string | null;
+  "pick"?: "best" | "left" | "right" | "largest";
+  "x"?: number | null;
+  "y"?: number | null;
+  "w"?: number | null;
+  "h"?: number | null;
+  "strength"?: number | null;
+  "target_detail"?: number | null;
+  "pad"?: number;
 };
 
 export type Transform = {

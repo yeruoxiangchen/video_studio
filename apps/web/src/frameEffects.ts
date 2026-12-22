@@ -23,7 +23,17 @@ const area: Field[] = [
   ["w", "宽度比例", 0.5, 0.001, 1], ["h", "高度比例", 0.5, 0.001, 1],
   ["to_x", "结束左边距（选填）", null, 0, 1], ["to_y", "结束上边距（选填）", null, 0, 1],
 ];
-const region: Field[] = [shot, ["strength", "强度（像素）", 16, 2, 96, 1], ...area];
+const detail: Field = ["target_detail", "细节保留上限（选填）", null, 0.05, 0.95, 0.01];
+const region: Field[] = [shot, ["strength", "强度（像素）", 16, 2, 96, 1], ...area, detail];
+const tracking: Field[] = [
+  shot, ["target", "目标英文描述", ""], ["pick", "多个候选时选择", "best"],
+  ["x", "起始框左边距", null, 0, 1], ["y", "起始框上边距", null, 0, 1],
+  ["w", "起始框宽度", null, 0.001, 1], ["h", "起始框高度", null, 0.001, 1],
+  ["pad", "边缘扩张（像素）", 0, 0, 48, 1],
+];
+const trackFX: Field[] = [...tracking, ["strength", "强度（留空自动调）", null, 2, 96, 1], detail];
+const trackHint = "输入英文目标，如 person in a red shirt，或仅填范围第一帧的起始框比例。需要本地跟踪服务。遮挡、出画和切镜后请逐帧核对。";
+const feedbackHint = "填写细节保留上限可按成片自动调整强度，0.45 表示保留至多 45% 的纹理。";
 const layer: Field = ["source_shot", "图层镜头编号", 2, 1, 256, 1];
 const opacity: Field = ["opacity", "不透明度", 1, 0.001, 1];
 const regionHelp = "位置和宽高用画面比例表示。填写结束位置可让区域匀速移动。";
@@ -32,7 +42,14 @@ const subject = "需要 PP-HumanSeg 人像模型。请先应用人像处理，�
 
 export const frameEffects: EffectMenu = {
   grade: ["分段调色", [shot, ["gain", "亮度倍数", 1, 0, 3], ["contrast", "对比度", 1, 0, 3],
-    ["saturation", "饱和度", 1, 0, 3], ["gamma", "伽马", 1, 0.1, 4]]],
+    ["saturation", "饱和度", 1, 0, 3], ["gamma", "伽马", 1, 0.1, 4],
+    ["target_luma", "目标平均亮度（选填）", null, 0.05, 0.95, 0.01]],
+    "填写目标平均亮度比例，系统会复检成片并调节亮度倍数。"],
+  track_matte: ["精细分割遮罩", tracking, trackHint + "目标为白色，背景为黑色。"],
+  track_mosaic: ["跟踪目标打码", trackFX, trackHint + feedbackHint],
+  track_blur: ["跟踪目标模糊", trackFX, trackHint + feedbackHint],
+  track_pop: ["跟踪主体保留原色", tracking, trackHint + "目标之外的画面变为黑白。"],
+  track_focus: ["跟踪主体虚化背景", trackFX, trackHint + feedbackHint],
   mono: ["黑白", [shot]],
   invert: ["反色", [shot]],
   sepia: ["褐色", [shot]],
@@ -40,8 +57,8 @@ export const frameEffects: EffectMenu = {
   sharpen: ["锐化", [shot]],
   denoise: ["降噪", [shot]],
   vignette: ["暗角", [shot]],
-  blur: ["区域模糊", region, regionHelp],
-  mosaic: ["区域马赛克", region, regionHelp],
+  blur: ["区域模糊", region, regionHelp + feedbackHint],
+  mosaic: ["区域马赛克", region, regionHelp + feedbackHint],
   mirror: ["左右镜像", [shot]],
   flip: ["上下翻转", [shot]],
   zoom: ["动态推拉", [shot, ["start_zoom", "起始倍率", 1, 1, 8], ["end_zoom", "结束倍率", 1.5, 1, 8],

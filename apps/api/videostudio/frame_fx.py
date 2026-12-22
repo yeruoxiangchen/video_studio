@@ -9,10 +9,11 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from camcat.domain.frame_effect import FrameAction, Layer
+from camcat.domain.frame_effect import FrameAction, Layer, Tracked
 from camcat.rendering.fingerprint import probe_json
 
 from videostudio.frame_graph import Graph
+from videostudio.tracking import MaskStore
 
 type Span = tuple[str, float, float]
 FFMPEG = ("ffmpeg", "-nostdin", "-v", "error", "-xerror", "-filter_complex_threads", "2")
@@ -101,7 +102,11 @@ async def materialize(
     width: int,
     height: int,
     fps: float,
+    masks: MaskStore,
 ) -> tuple[list[Span], dict[int, int]]:
+    if masks.spans and masks.spans != spans:
+        raise ValueError("自动调参期间时间线发生变化，请重新生成。")
+    masks.spans = spans
     if any(a.shot > len(spans) for a in actions):
         raise ValueError("效果镜头不存在。")
     donors = {a.source_shot for a in actions if isinstance(a, Layer)}
@@ -134,6 +139,9 @@ async def materialize(
         out = root / filename
         mask = root / f"mask-{shot}.gray"
         try:
+            if isinstance(selected[0], Tracked):
+                path = await masks.get(root, clip, graph, selected[0])
+                inputs.extend(["-threads", "2", "-i", str(path)])
             if portrait:
                 await mask_video(root, clip, graph, mask)
                 inputs.extend(
@@ -192,6 +200,7 @@ async def materialize(
         "height": height,
         "actions": [a.model_dump(exclude_none=True) for a in actions],
         "output_shots": mapping,
+        "tracking": list(masks.receipts.values()),
     }
     (root / "frame-effects.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2))
     return result, mapping

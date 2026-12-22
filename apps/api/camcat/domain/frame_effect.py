@@ -13,6 +13,8 @@ Time = Annotated[float, Field(ge=0, le=86400, allow_inf_nan=False)]
 Fraction = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 Size = Annotated[float, Field(gt=0, le=1, allow_inf_nan=False)]
 Magnification = Annotated[float, Field(ge=1, le=8, allow_inf_nan=False)]
+Detail = Annotated[float, Field(ge=0.05, le=0.95, allow_inf_nan=False)]
+Strength = Annotated[int, Field(ge=2, le=96, strict=True)]
 
 
 class Window(StrictModel):
@@ -69,6 +71,7 @@ class Look(Window):
 
 class Grade(Window):
     tool: Literal["grade"]
+    target_luma: Detail | None = None
     gain: float = Field(default=1, ge=0, le=3, allow_inf_nan=False)
     contrast: float = Field(default=1, ge=0, le=3, allow_inf_nan=False)
     saturation: float = Field(default=1, ge=0, le=3, allow_inf_nan=False)
@@ -92,7 +95,58 @@ class Box(Window):
 
 class Region(Box):
     tool: Literal["blur", "mosaic"]
-    strength: int = Field(default=16, ge=2, le=96, strict=True)
+    strength: Strength = 16
+    target_detail: Detail | None = None
+
+
+class Tracked(Window):
+    """One subject, described in words or selected on the first active frame."""
+
+    tool: Literal["track_matte", "track_mosaic", "track_blur", "track_pop", "track_focus"]
+    target: str | None = Field(default=None, min_length=1, max_length=120)
+    pick: Literal["best", "left", "right", "largest"] = "best"
+    x: Fraction | None = None
+    y: Fraction | None = None
+    w: Size | None = None
+    h: Size | None = None
+    strength: Strength | None = None
+    target_detail: Detail | None = None
+    pad: int = Field(default=0, ge=0, le=48, strict=True)
+
+    @model_validator(mode="after")
+    def validate_seed(self) -> Self:
+        coords = self.x, self.y, self.w, self.h
+        if self.target is not None:
+            if not self.target.strip() or any(v is not None for v in coords):
+                raise ValueError("目标英文短语和起始框二选一。")
+        elif (
+            self.x is None
+            or self.y is None
+            or self.w is None
+            or self.h is None
+            or self.x + self.w > 1
+            or self.y + self.h > 1
+            or self.pick != "best"
+        ):
+            raise ValueError("请描述目标，或给出指定区间第一帧内的完整 x,y,w,h 比例。")
+        if self.tool in {"track_matte", "track_pop"} and (
+            self.strength is not None or self.target_detail is not None
+        ):
+            raise ValueError("黑白遮罩与保留主体颜色无需强度参数。")
+        return self
+
+
+def goal(op: Window) -> float | None:
+    if isinstance(op, Grade):
+        return op.target_luma
+    if (
+        isinstance(op, Tracked)
+        and op.tool in {"track_blur", "track_mosaic", "track_focus"}
+        and op.strength is None
+        and op.target_detail is None
+    ):
+        return 0.45
+    return op.target_detail if isinstance(op, (Region, Tracked)) else None
 
 
 class Zoom(Window):
@@ -135,7 +189,7 @@ class AudioGain(Window):
     db: float = Field(ge=-96, le=12, allow_inf_nan=False)
 
 
-FrameAction = Look | Grade | Region | Zoom | Rotate | Layer | Speed | AudioGain
+FrameAction = Look | Grade | Region | Tracked | Zoom | Rotate | Layer | Speed | AudioGain
 
 FRAME_TOOLS = """以下是逐帧工具，所有工具必填 shot (1 起)。
 可选 first_frame/last_frame（含末帧，只填 first_frame 就是单帧），
@@ -148,6 +202,13 @@ background_gray 仅背景黑白，background_blur 仅背景虚化。
 grade(gain=1,contrast=1,saturation=1,gamma=1) 亮度/对比度/饱和度/伽马倍数，audio_gain(db) 分贝。
 blur 或 mosaic 可选 strength 整数2–96，区域 x,y,w,h 为左上角与宽高比例 0–1，
 默认全屏，可加 to_x,to_y 线性移动。居中使用 x=(1-w)/2,y=(1-h)/2。
+跟踪真实物体请用 track_mosaic 打码，track_blur 模糊目标，track_pop 保留目标原色其余黑白，
+track_focus 保留主体清晰虚化背景，track_matte 输出白色目标与黑色背景的分割遮罩。
+跟踪必填 target 英文短语如 'person in a red shirt'，可选 pick='left'/'right'/'largest'。
+仅用户明确指定起始框时才用 x,y,w,h 代替 target。每镜头最多一个跟踪操作，排在其他画面处理前。
+跟踪模糊和打码默认省略 strength 让成片反馈自动调强度，指定 strength 时固定。
+用户要求自动调整时，模糊/马赛克可给 target_detail=0.45（最大细节保留比），
+grade 可给 target_luma 指定目标平均亮度比例，范围均为 0.05 至 0.95。
 同时指定时间、位置和强度时，将这些参数全部写在同一次 edit 中。
 zoom(end_zoom, start_zoom=1, x=0.5, y=0.5) 推拉中心与倍率 1–8。
 rotate(degrees, end_degrees 可选) 顺时针度数。

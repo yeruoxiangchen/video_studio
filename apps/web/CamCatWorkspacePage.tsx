@@ -2035,6 +2035,19 @@ function FinalOutputCard({ workspace }: { workspace: WorkspaceController }) {
             {workspace.renderResult.result.code_backend === "remotion" && (
               <p>Remotion 工程按镜头拆分成片，效果已合成。进入 remotion 目录执行 npm ci 和 npm run dev。</p>
             )}
+            {workspace.renderResult.result.tracking?.map(t => (
+              <p key={t.shot} className="text-sky-200">镜头 {t.shot} · {t.visible} / {t.frames} 帧检测到目标。
+                {t.gaps.length > 0 && "请复核未检出帧 " + t.gaps.map(([a,b]) =>
+                  [a + t.start_frame - 1,b + t.start_frame - 1].join("–")).join("、") + "。"}
+                请检查遮挡和目标身份。</p>
+            ))}
+            {workspace.renderResult.result.feedback?.map(t => (
+              <p key={t.shot}>镜头 {t.shot} · {t.metric === "luma" ? "平均亮度" : "细节保留比"}
+                {t.trials.length > 0 && " " + t.trials.map(v => v.value == null ? "信号不足" :
+                  Math.round(v.value * 100) + "%").join(" → ")}
+                {t.status === "combined" ? " · 多效果叠加，保持原参数" :
+                  " · 采用第 " + (t.selected+1) + " 版" + (t.status === "met" ? "，已达标" : "，需复核")}</p>
+            ))}
             {workspace.renderResult.result.shotcut_expires_at && (
               <p>工程保留至 {new Date(workspace.renderResult.result.shotcut_expires_at).toLocaleString()}</p>
             )}

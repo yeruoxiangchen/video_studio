@@ -11,6 +11,7 @@ from camcat.domain.frame_effect import (
     Region,
     Rotate,
     Speed,
+    Tracked,
     Zoom,
 )
 
@@ -109,6 +110,31 @@ class Graph:
         elif isinstance(op, Rotate):
             angle = ramp(op.degrees, op.end_degrees, progress("n", i, j))
             self.v = self.pipe(self.v, f"rotate=angle='({angle})*PI/180'{enable}")
+        elif isinstance(op, Tracked):
+            # The provider returns only [i,j), on our input grid. FFV1's Matroska
+            # time base can round timestamps, so rebuild them from frame numbers.
+            alpha = self.pipe(
+                f"[{matte}:v]",
+                f"settb=1/{self.fps},setpts=N,scale={self.width}:{self.height},"
+                f"format=gray,tpad=start={i}:stop={self.count - j}:color=black,"
+                f"settb=1/{self.fps},setpts=N",
+            )
+            if op.tool == "track_matte":
+                self.v = self.pipe(self.v + alpha, "overlay=eof_action=repeat" + enable)
+                return
+            raw, copy = self.add(self.v, "split", 2)
+            strength = op.strength or 16
+            effect = {
+                "track_mosaic": f"pixelize=w={strength}:h={strength}",
+                "track_pop": "hue=s=0",
+            }.get(op.tool, f"gblur=sigma={strength}:steps=3")
+            changed = self.pipe(copy, effect)
+            bg, fg = (changed, raw) if op.tool in {"track_pop", "track_focus"} else (raw, changed)
+            cutout = self.pipe(fg + alpha, "alphamerge=eof_action=repeat")
+            if op.tool in {"track_pop", "track_focus"}:
+                self.v = self.pipe(bg + cutout, "overlay=eof_action=repeat")
+            else:
+                self.v = self.pipe(bg + cutout, "overlay=eof_action=repeat" + enable)
         elif op.tool.startswith("background_"):
             alpha = self.pipe(
                 f"[{matte}:v]", f"scale={self.width}:{self.height},format=gray,gblur=sigma=1.2"
@@ -247,7 +273,7 @@ class Graph:
                 self.v = self.pipe(
                     "".join(refs), f"freezeframes=first={i}:last={j - 1}:replace={i}"
                 )
-            elif op.tool.startswith("background_"):
+            elif op.tool.startswith("background_") or op.tool in {"track_pop", "track_focus"}:
                 original, self.v = self.add(self.v, "split", 2)
                 self.visual(op, i, j, layer, matte)
                 self.v = self.pipe(original + self.v, f"overlay=enable='between(n,{i},{j - 1})'")

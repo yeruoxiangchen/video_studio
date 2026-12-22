@@ -43,6 +43,13 @@ test("frame controls preserve inclusive single frames and optional motion endpoi
   assert.equal(readScope({tool: "mono", start_s: null}), "all");
   assert.deepEqual(scopeFields("all"), []);
   assert.equal(frameEffects.mosaic[1].find(f => f[0] === "to_x")[2], null);
+  for (const tool of ["track_matte", "track_pop", "track_focus", "track_blur", "track_mosaic"]) {
+    const fields = frameEffects[tool][1].map(f => f[0]);
+    for (const key of ["target", "x", "y", "w", "h"]) assert.ok(fields.includes(key));
+    assert.ok(!fields.includes("to_x"));
+  }
+  assert.ok(frameEffects.blur[1].some(f => f[0] === "target_detail"));
+  assert.ok(frameEffects.grade[1].some(f => f[0] === "target_luma"));
   for (const tool of ["pip", "chroma_key", "background_replace", "speed", "audio_gain"]) {
     assert.equal(frameEffects[tool][1][0][0], "shot");
   }

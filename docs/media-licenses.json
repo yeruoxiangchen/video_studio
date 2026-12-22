@@ -3,6 +3,12 @@
   "note": "Licensed library imports retain source_url and license_name. User originals are transient and are not library records. Downloaded media is intentionally not committed. VideoStudio code editing tests use the CC0 flower video from MDN Interactive Examples (revision 13024db581b08fae11a0ca229497198b9b0534e7) and local generated clips. No benchmark media is bundled.",
   "sources": [
     {
+      "provider": "Long-RVOS validation subset, iSEE Laboratory",
+      "api": "https://huggingface.co/datasets/iSEE-Laboratory/Long-RVOS",
+      "license": "https://www.apache.org/licenses/LICENSE-2.0",
+      "usage": "Local evaluation of segmentation and target selection. Frame sequences are scaled and encoded at 5 fps. IDs and prompts in scripts/benchmark_tracking.py. No media bundled."
+    },
+    {
       "provider": "Intel IoT DevKit sample-videos",
       "api": "https://github.com/intel-iot-devkit/sample-videos",
       "license": "https://creativecommons.org/licenses/by/4.0/",

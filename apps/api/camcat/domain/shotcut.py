@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
-from camcat.domain.frame_effect import FrameAction, Layer, Window
+from camcat.domain.frame_effect import FrameAction, Layer, Tracked, Window, goal
 from camcat.domain.project import StrictModel
 
 Index = Annotated[int, Field(ge=1, le=256)]
@@ -117,6 +117,8 @@ class Plan(StrictModel):
         titled = False
         donors = {a.source_shot for a in self.actions if isinstance(a, Layer)}
         retimed: set[int] = set()
+        pictured: set[int] = set()
+        adjusted: set[int] = set()
         for action in self.actions:
             if (
                 isinstance(action, (Window, Blend, Fade, Brightness, Gain, Crop))
@@ -125,6 +127,15 @@ class Plan(StrictModel):
                 raise ValueError("图层素材不能同时作为主画面处理。")
             if isinstance(action, Window):
                 anchored = True
+                if (isinstance(action, Tracked) or action.tool.startswith("background_")) and (
+                    action.shot in pictured
+                ):
+                    raise ValueError("同一镜头只能有一个分割操作，并须放在逐帧效果的第一步。")
+                pictured.add(action.shot)
+                if goal(action) is not None:
+                    if action.shot in adjusted:
+                        raise ValueError("同一镜头每次只能自动调整一个参数。")
+                    adjusted.add(action.shot)
                 if action.tool in ("speed", "reverse", "freeze"):
                     if action.shot in retimed:
                         raise ValueError("一个镜头只允许一次变速、倒放或定格。")
