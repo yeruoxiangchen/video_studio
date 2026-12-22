@@ -27,3 +27,23 @@ test("the trace shows actual videostudio calls in execution order", async () => 
   assert.equal(trace[3].status, "failed");
   assert.equal(review.summary, "第2个镜头重复");
 });
+
+test("frame controls preserve inclusive single frames and optional motion endpoints", async () => {
+  const source = await readFile(new URL("../src/frameEffects.ts", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
+  });
+  const { scopeFields, readScope, frameEffects } = await import(
+    `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
+  );
+  assert.equal(readScope({tool: "grade", first_frame: 8, last_frame: null}), "single");
+  assert.deepEqual(scopeFields("single").map(f => f[0]), ["first_frame"]);
+  assert.equal(readScope({tool: "invert", first_frame: 1, last_frame: 9}), "frames");
+  assert.equal(readScope({tool: "mirror", start_s: 0, end_s: 2}), "seconds");
+  assert.equal(readScope({tool: "mono", start_s: null}), "all");
+  assert.deepEqual(scopeFields("all"), []);
+  assert.equal(frameEffects.mosaic[1].find(f => f[0] === "to_x")[2], null);
+  for (const tool of ["pip", "chroma_key", "background_replace", "speed", "audio_gain"]) {
+    assert.equal(frameEffects[tool][1][0][0], "shot");
+  }
+});

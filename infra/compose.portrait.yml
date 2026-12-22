@@ -1,0 +1,15 @@
+# Opt-in OpenCV Zoo PP-HumanSeg. The planner cannot select model files.
+x-portrait: &portrait
+  environment:
+    VIDEOSTUDIO_SEGMENTER: /opt/videostudio/portrait.onnx
+  volumes:
+    - type: bind
+      source: ${VIDEOSTUDIO_SEGMENTER:?Set VIDEOSTUDIO_SEGMENTER to the downloaded ONNX file}
+      target: /opt/videostudio/portrait.onnx
+      read_only: true
+      bind:
+        create_host_path: false
+services:
+  api: *portrait
+  worker: *portrait
+  render-worker: *portrait

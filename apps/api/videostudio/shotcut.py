@@ -21,6 +21,7 @@ from typing import Any
 from camcat.agent.direction import structured
 from camcat.agent.errors import AgentInputError
 from camcat.agent.visual_edit import primary_segments
+from camcat.domain.frame_effect import FRAME_TOOLS, FrameAction, Window
 from camcat.domain.project import EditingProjectV2, StrictModel
 from camcat.domain.shotcut import (
     Action,
@@ -45,6 +46,8 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from pydantic import Field
 
+from videostudio.frame_intent import check_windows
+
 
 def requested(instruction: str) -> bool:
     text = mask_quoted_text(instruction).strip()
@@ -59,7 +62,9 @@ def requested(instruction: str) -> bool:
 
 class RangeDetails(StrictModel):
     shot: Index
-    effects: list[Brightness | Gain | Crop | Fade | Blend | Title] = Field(max_length=31)
+    effects: list[Brightness | Gain | Crop | Fade | Blend | Title | FrameAction] = Field(
+        max_length=31
+    )
 
 
 def explicit_range(brief: str) -> tuple[bool, float, float] | None:
@@ -94,8 +99,9 @@ def explicit_range(brief: str) -> tuple[bool, float, float] | None:
     return bool(keep), start, end
 
 
-def validate_intent(plan: Plan, brief: str) -> None:
+def validate_intent(plan: Plan, brief: str, fps: float = 30) -> None:
     """Reject an inverted cut before persisting or rendering anything."""
+    check_windows(brief, plan.actions, fps)
     if not plan.actions or any(isinstance(a, Title) and a.text not in brief for a in plan.actions):
         raise AgentInputError(
             "请说明镜头编号、处理方式和参数，标题请给出原文。", code="shotcut_plan"
@@ -133,13 +139,15 @@ def plan_edit(llm: QwenChatClient, project: EditingProjectV2, brief: str) -> Pla
         "then set_transition (crossfade AFTER shot, shortens total time), then titles. "
         "brightness is a multiplier (10% brighter means 1.1), volume is dB, crop margins "
         "are pixels. fadeInBrightness/fadeOutBrightness are picture fades. Title text must "
-        "be copied verbatim. Do not invent edits. Return [] for unsupported requests."
+        "be copied verbatim. Do not invent edits. Return [] for unsupported requests. "
+        + FRAME_TOOLS
     )
     # Constrained decoding enforces the JSON shape. The model still needs the tool
     # descriptions and field names in its context to choose the right branch.
     inputs = {
         "brief": brief,
         "clip_durations_s": durations,
+        "fps": project.canvas.fps_num / project.canvas.fps_den,
         "effects": {
             "brightness": "画面提亮或变暗，shot, level 是亮度倍数",
             "volume": "原声音量，shot, level 是有正负号的分贝值",
@@ -181,7 +189,7 @@ def plan_edit(llm: QwenChatClient, project: EditingProjectV2, brief: str) -> Pla
             "move_clip(shot,position).",
             inputs,
         )
-    validate_intent(plan, brief)
+    validate_intent(plan, brief, project.canvas.fps_num / project.canvas.fps_den)
     return plan
 
 
@@ -238,6 +246,8 @@ def edit_files(root: Path, videos: list[str], plan_path: Path | None, output: Pa
 
 
 def translate(action: Action, timeline: dict[str, Any], fps: float) -> tuple[str, dict[str, Any]]:
+    if isinstance(action, Window):
+        raise ValueError("逐帧效果需在 Shotcut 合成前生成素材。")
     clips = timeline["clips"]
     total = timeline["duration_s"]
     if isinstance(action, (Title, Drop)):
@@ -345,12 +355,44 @@ async def execute(
             tools.append(tool)
             return data
 
-        try:
+        async def create(items: list[tuple[str, float, float]]) -> dict[str, Any]:
             await call("create_project", width=width, height=height, fps=fps)
-            for path, start, end in spans:
+            for path, start, end in items:
                 await call("add_clip", clip_path=path, in_s=start, out_s=end)
-            timeline = await call("get_timeline")
-            for action in plan.actions:
+            return await call("get_timeline")
+
+        try:
+            actions = plan.actions
+            frame_ops = [a for a in actions if isinstance(a, FrameAction)]
+            if frame_ops:
+                from videostudio.frame_fx import materialize
+
+                structural = (Trim, Drop, Split, Remove, Move)
+                cuts = [a for a in actions if isinstance(a, structural)]
+                if cuts:
+                    if actions[: len(cuts)] != cuts:
+                        raise ValueError("逐帧处理前请先完成所有剪切和重排。")
+                    timeline = await create(spans)
+                    for cut in cuts:
+                        tool, args = translate(cut, timeline, fps)
+                        await call(tool, **args)
+                        timeline = await call("get_timeline")
+                    allowed = {s[0] for s in spans}
+                    spans = [(c["clip_path"], c["in_s"], c["out_s"]) for c in timeline["clips"]]
+                    if any(s[0] not in allowed for s in spans):
+                        raise ValueError("Shotcut 引用了未知素材。")
+                spans, mapping = await materialize(root, spans, frame_ops, width, height, fps)
+                actions = []
+                for item in plan.actions:
+                    if isinstance(item, (Window, Trim, Drop, Split, Remove, Move)):
+                        continue
+                    if not isinstance(item, Title):
+                        if item.shot not in mapping:
+                            raise ValueError("镜头编号超出范围。")
+                        item = item.model_copy(update={"shot": mapping[item.shot]})
+                    actions.append(item)
+            timeline = await create(spans)
+            for action in actions:
                 tool, arguments = translate(action, timeline, fps)
                 if isinstance(action, Title):
                     arguments["font_size"] = min(220, max(18, round(height * 0.063)))
@@ -453,7 +495,13 @@ def render(
         for state in root.glob("edit*.json"):
             z.write(state, state.name)
         used = {c["clip_path"] for c in timeline["clips"]}
-        for name in lookup.values():
+        receipt = root / "frame-effects.json"
+        if receipt.is_file():
+            z.write(receipt, receipt.name)
+        for name in [
+            *lookup.values(),
+            *(p.relative_to(root).as_posix() for p in sorted(media.glob("fx-*.mp4"))),
+        ]:
             if name in used:
                 z.write(root / name, name)
     timeline.pop("project_path", None)

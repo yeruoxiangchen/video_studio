@@ -1,5 +1,7 @@
 # VideoStudio architecture
 
+[逐帧视频处理](video-processing.md)在剪切后按项目帧率定位。FFmpeg 处理受影响的镜头，OpenCV DNN 按需提供人像遮罩。第三方 shotcut-mcp 管理时间线和 MLT 导出。预览与交付使用同一份操作清单，临时遮罩在合成后清理。
+
 [VideoStudio 编程剪辑](code-agent.md)在 LangGraph 的版本提交前运行。Monty 收集操作，MCP 执行剪辑，预览复检通过后写入同一版工程。渲染队列读取已审核的参数，按任务生成 MP4 和工程包。
 
 ```mermaid

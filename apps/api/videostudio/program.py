@@ -76,6 +76,15 @@ def execute(code: str, shots: list[dict[str, Any]]) -> Proposal:
             )
         ):
             reject("Use only named scalar parameters, without base_version.")
+        # A scoped native gain has an exact frame equivalent. Keep the native
+        # producer filter for whole-clip edits so it stays adjustable in Shotcut.
+        if kwargs.keys() & {"start_s", "end_s", "first_frame", "last_frame"}:
+            tool = {"volume": "audio_gain", "brightness": "grade"}.get(tool, tool)
+        if tool in {"audio_gain", "grade"} and "level" in kwargs:
+            key = "db" if tool == "audio_gain" else "gain"
+            if key in kwargs:
+                reject(f"Choose either level or {key}, never both.")
+            kwargs[key] = kwargs.pop("level")
         action = {"tool": tool, **kwargs}
         if tool in {
             "cut_clip",
@@ -120,8 +129,9 @@ def execute(code: str, shots: list[dict[str, Any]]) -> Proposal:
         return Proposal(order, edits, Plan.model_validate({"actions": filters}, strict=True), clear)
     except ValidationError as exc:
         first = exc.errors(include_input=False)[0]
+        field = ".".join(map(str, first["loc"]))[:90]
         raise AgentInputError(
-            f"请核对效果名称、参数和顺序。{first['msg'][:140]}",
+            f"请核对效果名称、参数和顺序。{field} {first['msg'][:140]}",
             code="program_effect",
         ) from exc
     except (MontyError, ValueError, TypeError, OverflowError, TimeoutError) as exc:

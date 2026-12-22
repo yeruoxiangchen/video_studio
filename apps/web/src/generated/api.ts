@@ -55,6 +55,16 @@ export type ApplyLocalizationRequest = {
   "base_version": number;
 };
 
+export type AudioGain = {
+  "shot": number;
+  "first_frame"?: number | null;
+  "last_frame"?: number | null;
+  "start_s"?: number | null;
+  "end_s"?: number | null;
+  "tool": "audio_gain";
+  "db": number;
+};
+
 export type AudioSegment = {
   "type": "audio";
   "segment_id": string;
@@ -225,6 +235,19 @@ export type Gain = {
   "level": number;
 };
 
+export type Grade = {
+  "shot": number;
+  "first_frame"?: number | null;
+  "last_frame"?: number | null;
+  "start_s"?: number | null;
+  "end_s"?: number | null;
+  "tool": "grade";
+  "gain"?: number;
+  "contrast"?: number;
+  "saturation"?: number;
+  "gamma"?: number;
+};
+
 export type GraphRunResponse = {
   "graph_run_id": string;
   "thread_id": string;
@@ -272,6 +295,25 @@ export type JobResponse = {
   "attempts"?: number;
   "max_attempts"?: number;
   "checkpoint"?: Record<string, unknown>;
+};
+
+export type Layer = {
+  "shot": number;
+  "first_frame"?: number | null;
+  "last_frame"?: number | null;
+  "start_s"?: number | null;
+  "end_s"?: number | null;
+  "x"?: number;
+  "y"?: number;
+  "w"?: number;
+  "h"?: number;
+  "to_x"?: number | null;
+  "to_y"?: number | null;
+  "tool": "pip" | "chroma_key" | "background_replace";
+  "source_shot": number;
+  "opacity"?: number;
+  "key"?: string;
+  "similarity"?: number;
 };
 
 export type LocalizationContext = {
@@ -322,6 +364,15 @@ export type LocalizationMetadata = {
   "reviewed_by"?: string | null;
 };
 
+export type Look = {
+  "shot": number;
+  "first_frame"?: number | null;
+  "last_frame"?: number | null;
+  "start_s"?: number | null;
+  "end_s"?: number | null;
+  "tool": "mono" | "invert" | "sepia" | "mirror" | "flip" | "vintage" | "sharpen" | "denoise" | "vignette" | "freeze" | "reverse" | "background_blur" | "background_gray";
+};
+
 export type MediaSourceRef = {
   "source_id": string;
   "origin": "user_upload" | "licensed_library" | "generated_audio" | "generated_video";
@@ -351,7 +402,7 @@ export type PageResponse = {
 };
 
 export type Plan = {
-  "actions": Array<Trim | Drop | Split | Remove | Move | Blend | Fade | Brightness | Gain | Crop | Title>;
+  "actions": Array<Trim | Drop | Split | Remove | Move | Blend | Fade | Brightness | Gain | Crop | Title | Look | Grade | Region | Zoom | Rotate | Layer | Speed | AudioGain>;
 };
 
 export type ProjectResponse = {
@@ -379,6 +430,22 @@ export type RankedSegmentResponse = {
   "semantic_metadata"?: Record<string, unknown>;
   "license_name": string;
   "source_url": string;
+};
+
+export type Region = {
+  "shot": number;
+  "first_frame"?: number | null;
+  "last_frame"?: number | null;
+  "start_s"?: number | null;
+  "end_s"?: number | null;
+  "x"?: number;
+  "y"?: number;
+  "w"?: number;
+  "h"?: number;
+  "to_x"?: number | null;
+  "to_y"?: number | null;
+  "tool": "blur" | "mosaic";
+  "strength"?: number;
 };
 
 export type RegisterSource = {
@@ -448,6 +515,17 @@ export type ReplaceSegmentMedia = {
 export type RollbackRequest = {
   "base_version": number;
   "target_version": number;
+};
+
+export type Rotate = {
+  "shot": number;
+  "first_frame"?: number | null;
+  "last_frame"?: number | null;
+  "start_s"?: number | null;
+  "end_s"?: number | null;
+  "tool": "rotate";
+  "degrees": number;
+  "end_degrees"?: number | null;
 };
 
 export type SearchRequest = {
@@ -543,6 +621,16 @@ export type SpeechEvidence = {
 export type SpeechReview = {
   "workflow"?: string;
   "items"?: Array<SpeechEvidence>;
+};
+
+export type Speed = {
+  "shot": number;
+  "first_frame"?: number | null;
+  "last_frame"?: number | null;
+  "start_s"?: number | null;
+  "end_s"?: number | null;
+  "tool": "speed";
+  "rate": number;
 };
 
 export type Split = {
@@ -734,4 +822,17 @@ export type VideoTrack = {
   "track_id": string;
   "name": string;
   "segments"?: Array<VideoSegment>;
+};
+
+export type Zoom = {
+  "shot": number;
+  "first_frame"?: number | null;
+  "last_frame"?: number | null;
+  "start_s"?: number | null;
+  "end_s"?: number | null;
+  "tool": "zoom";
+  "start_zoom"?: number;
+  "end_zoom": number;
+  "x"?: number;
+  "y"?: number;
 };

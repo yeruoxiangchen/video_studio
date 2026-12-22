@@ -4,6 +4,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
+from camcat.domain.frame_effect import FrameAction, Layer, Window
 from camcat.domain.project import StrictModel
 
 Index = Annotated[int, Field(ge=1, le=256)]
@@ -88,7 +89,21 @@ class Title(Range):
     text: str = Field(min_length=1, max_length=256)
 
 
-Action = Trim | Drop | Split | Remove | Move | Blend | Fade | Brightness | Gain | Crop | Title
+Action = Annotated[
+    Trim
+    | Drop
+    | Split
+    | Remove
+    | Move
+    | Blend
+    | Fade
+    | Brightness
+    | Gain
+    | Crop
+    | Title
+    | FrameAction,
+    Field(discriminator="tool"),
+]
 
 
 class Plan(StrictModel):
@@ -100,14 +115,27 @@ class Plan(StrictModel):
         # to adjacent producers. Later structural edits can invalidate either.
         anchored = False
         titled = False
+        donors = {a.source_shot for a in self.actions if isinstance(a, Layer)}
+        retimed: set[int] = set()
         for action in self.actions:
+            if (
+                isinstance(action, (Window, Blend, Fade, Brightness, Gain, Crop))
+                and action.shot in donors
+            ):
+                raise ValueError("图层素材不能同时作为主画面处理。")
+            if isinstance(action, Window):
+                anchored = True
+                if action.tool in ("speed", "reverse", "freeze"):
+                    if action.shot in retimed:
+                        raise ValueError("一个镜头只允许一次变速、倒放或定格。")
+                    retimed.add(action.shot)
             if isinstance(action, (Title, Blend)):
                 if titled and isinstance(action, Blend):
                     raise ValueError("请先添加转场，再按成片时间添加标题。")
                 anchored = True
                 titled |= isinstance(action, Title)
             elif anchored and isinstance(action, (Trim, Drop, Split, Remove, Move)):
-                raise ValueError("请先剪切或重排，再添加转场和标题。")
+                raise ValueError("请先剪切或重排，再添加效果、转场和标题。")
         return self
 
 

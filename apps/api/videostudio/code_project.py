@@ -220,6 +220,8 @@ def finish(
         "用 Shotcut 打开 edit.mlt。请保留相对路径和 media 目录。\n"
         "program.txt 是本次通过审片的 Python 源码，需要 VideoStudio 提供镜头和剪辑接口。\n"
         "revision.json 记录了审片反馈和效果参数。\n"
+        "如有 frame-effects.json，逐帧效果已合成到 media/fx-*.mp4。"
+        "调整这些效果时请在原素材项目中修改参数后重新导出。\n"
     )
     with zipfile.ZipFile(cut.archive, "a") as archive:
         archive.writestr("program.txt", revision.source + "\n")

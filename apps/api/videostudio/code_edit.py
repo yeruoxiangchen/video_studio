@@ -16,6 +16,7 @@ from camcat.domain.commands import (
     SetCodeRevision,
     SplitSegment,
 )
+from camcat.domain.frame_effect import Box, Layer, Window
 from camcat.domain.project import EditingProjectV2, StrictModel, VideoTrack
 from camcat.domain.reducer import reduce_commands
 from camcat.domain.shotcut import Action, Blend, CodeRevision, Drop, Fade, Plan, Title
@@ -130,6 +131,27 @@ def _arrange(project: EditingProjectV2, order: list[int]) -> list[DomainEditComm
     return commands
 
 
+def _same_slot(a: Action, b: Action) -> bool:
+    if a.tool != b.tool:
+        return False
+    if isinstance(a, Title) and isinstance(b, Title):
+        return a.start_s == b.start_s
+    if not (hasattr(a, "shot") and hasattr(b, "shot") and a.shot == b.shot):
+        return False
+    if isinstance(a, Window) and isinstance(b, Window):
+        if isinstance(a, Layer) and isinstance(b, Layer) and a.source_shot != b.source_shot:
+            return False
+        if isinstance(a, Box) and isinstance(b, Box) and (a.x, a.y) != (b.x, b.y):
+            return False
+        return (a.first_frame, a.last_frame or a.first_frame, a.start_s, a.end_s) == (
+            b.first_frame,
+            b.last_frame or b.first_frame,
+            b.start_s,
+            b.end_s,
+        )
+    return True
+
+
 def _merge(
     draft: EditingProjectV2,
     final: EditingProjectV2,
@@ -138,7 +160,8 @@ def _merge(
 ) -> Plan:
     original = previous(draft)
     before = primary_segments(draft)
-    positions = {s.segment_id: i for i, s in enumerate(primary_segments(final), 1)}
+    after = primary_segments(final)
+    positions = {s.segment_id: i for i, s in enumerate(after, 1)}
     effects: list[Action] = []
     if original and not proposal.clear:
         inherited = {s.segment_id: s.segment_id for s in before}
@@ -159,6 +182,26 @@ def _merge(
             indices = children.get(before[effect.shot - 1].segment_id, [])
             if not indices:
                 continue
+            if isinstance(effect, Window):
+                if isinstance(effect, Layer):
+                    donors = children.get(before[effect.source_shot - 1].segment_id, [])
+                    if not donors:
+                        continue
+                    if len(donors) > 1:
+                        raise AgentInputError(
+                            "图层素材已分割，请清除旧效果再指定图层。", code="program_stale"
+                        )
+                    effect = effect.model_copy(update={"source_shot": donors[0]})
+                if effect.first_frame is not None or effect.start_s is not None:
+                    old, new = before[effect.shot - 1], after[indices[0] - 1]
+                    if len(indices) > 1 or (
+                        old.source_id,
+                        old.source_start_us,
+                        old.source_duration_us,
+                    ) != (new.source_id, new.source_start_us, new.source_duration_us):
+                        raise AgentInputError(
+                            "剪切会改变原效果帧号，请清除旧效果并重新指定。", code="program_stale"
+                        )
             if isinstance(effect, Blend):
                 if effect.shot == len(before) or indices[-1] + 1 not in children.get(
                     before[effect.shot].segment_id, []
@@ -175,25 +218,21 @@ def _merge(
             or change.tool in {"trim_clip", "move_clip", "remove_clip", "split_clip"}
         ):
             raise AgentInputError("结构编辑请使用 arrange 或 cut_clip。", code="program_edit")
-        if hasattr(change, "shot") and change.shot > len(positions):
+        if (hasattr(change, "shot") and change.shot > len(positions)) or (
+            isinstance(change, Layer) and change.source_shot > len(positions)
+        ):
             raise AgentInputError("效果引用的镜头不存在。", code="program_shot")
-        effects = [
-            x
-            for x in effects
-            if not (
-                x.tool == change.tool
-                and (
-                    (
-                        isinstance(x, Title)
-                        and isinstance(change, Title)
-                        and x.start_s == change.start_s
-                    )
-                    or (hasattr(x, "shot") and hasattr(change, "shot") and x.shot == change.shot)
-                )
-            )
-        ]
+        effects = [x for x in effects if not _same_slot(x, change)]
         effects.append(change)
-    effects.sort(key=lambda item: 2 if isinstance(item, Title) else int(isinstance(item, Blend)))
+    effects.sort(
+        key=lambda item: (
+            -1
+            if item.tool.startswith("background_")
+            else 2
+            if isinstance(item, Title)
+            else int(isinstance(item, Blend))
+        )
+    )
     return Plan(actions=effects)
 
 

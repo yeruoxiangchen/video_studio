@@ -17,6 +17,7 @@ from camcat.agent.scoped_edit import _explicit_positions
 from camcat.agent.storyboard import StoryboardSlot, storyboard_slots
 from camcat.agent.video_generation import explicit_camera_slide
 from camcat.agent.visual_edit import VisualVerdict, primary_segments
+from camcat.domain.frame_effect import FRAME_TOOLS, FrameAction, Grade, Layer, Region, Speed
 from camcat.domain.project import EditingProjectV2, StrictModel, TextTrack
 from camcat.domain.reducer import CommandConflict
 from camcat.domain.shotcut import Blend, Brightness, CodeRevision, Crop, Plan, Title
@@ -36,6 +37,8 @@ from videostudio.code_sequence import (
     reconstruct_story,
 )
 from videostudio.delivery import authorized
+from videostudio.frame_intent import FRAME_REQUEST, FRAMES, check_windows, frame_arguments, moves
+from videostudio.frame_review import review_context, witnesses
 from videostudio.preview import Previews
 from videostudio.program import Proposal, execute
 from videostudio.shotcut import Cut, explicit_range, render
@@ -159,7 +162,8 @@ def _check_parameters(
         affected = {
             a.shot
             for a in p.effects.actions
-            if isinstance(a, Brightness) and abs(a.level - target) < 1e-6
+            if (isinstance(a, Brightness) and abs(a.level - target) < 1e-6)
+            or (isinstance(a, Grade) and abs(a.gain - target) < 1e-6)
         }
         required = set(_explicit_positions(clause, count, picture=True))
         extreme = re.search(r"亮度最[高低]|最[明]?亮的|最[黑]?暗的", clause)
@@ -206,6 +210,8 @@ def _check_parameters(
 
 def is_sequence(brief: str) -> bool:
     text = mask_quoted_text(brief)
+    if _requested(FRAME_REQUEST, text) or (FRAMES.search(text) and not only_publish(text)):
+        return False
     if (
         _requested(r"完整保留|完整使用|整段使用|使用完整原片", text)
         and storyboard_slots(brief)
@@ -226,6 +232,8 @@ def is_sequence(brief: str) -> bool:
 
 def only_publish(brief: str) -> bool:
     """Restrict the tools for an approved film until a post-production edit is requested."""
+    if _requested(FRAME_REQUEST, brief):
+        return False
     for clause, _ in instruction_clauses(brief):
         for edit in re.finditer(
             r"字幕|题字|标题|片名|文字|写上|文案|提亮|调亮|调暗|变暗|亮度|调色|音量|静音|增益"
@@ -273,6 +281,7 @@ def check_intent(
         )
     ):
         raise AgentInputError("初剪已经按要求成片，保留所有镜头、顺序和原时长。", code="film_order")
+    check_windows(brief, p.effects.actions, project.canvas.fps_num / project.canvas.fps_den)
     _check_parameters(brief, p, len(p.order or primary_segments(project)), facts)
     if interval := explicit_range(brief):
         keep, start, end = interval
@@ -364,6 +373,13 @@ def evidence(project: EditingProjectV2, previews: Previews) -> list[dict[str, An
                 "shot": i,
                 "name": Path(str(meta.get("filename", ""))).name[:100],
                 "seconds": round(clip.timeline_duration_us / 1e6, 6),
+                "fps": project.canvas.fps_num / project.canvas.fps_den,
+                "frame_count": round(
+                    clip.timeline_duration_us
+                    * project.canvas.fps_num
+                    / 1e6
+                    / project.canvas.fps_den
+                ),
                 "luma": round(sum(light) / len(light), 1),
                 "description": str(description)[:420],
                 "composition": str(visual.get("composition", ""))[:140],
@@ -416,7 +432,8 @@ arrange([3,1,2]) selects full-length shots in this order, dropping absent shots.
 and FIRST. IDs are shot numbers, not filenames. No repeats. Later indices are renumbered.
 """
 
-EDIT_TOOLS = """
+EDIT_TOOLS = (
+    """
 edit('cut_clip',shot=1,start_s=0.5,end_s=2.5) keeps this clip-local range.
 edit('remove_segment',start_s=1,end_s=2) deletes an absolute interval and closes the gap.
 edit('add_subtitle',text='...',start_s=0,end_s=1) adds text at absolute timeline seconds.
@@ -433,6 +450,14 @@ Do not use title or subtitle unless explicitly requested. A description is NOT o
 Do not add unrelated effects or music. Copy quoted text exactly. Do not recut an already
 assembled film unless asked.
 """
+    + FRAME_TOOLS
+    + """
+Every effect uses edit with named parameters, for example edit('mono',shot=1,first_frame=12)
+or edit('mosaic',shot=1,x=0.3,y=0.2,w=0.25,h=0.35,to_x=0.6,strength=24).
+For partial brightness use grade with gain. For full-shot brightness use brightness.
+All shot numbers refer to the timeline before any source_shot layers are consumed.
+"""
+)
 
 WRITE = (
     WRITE_INTRO
@@ -605,6 +630,7 @@ def screen(
     turn: int,
 ) -> Critique:
     video, timeline = previews.render(snapshot.model_copy(update={"state": cut.state}))
+    unfiltered = video
     effects = cut.effects
     fps = timeline.canvas.fps_num / timeline.canvas.fps_den
     if effects.actions:
@@ -633,6 +659,8 @@ def screen(
                     }
                 )
                 if isinstance(a, Crop)
+                else a.model_copy(update={"strength": max(2, round(a.strength * scale))})
+                if isinstance(a, Region)
                 else a
                 for a in effects.actions
             ]
@@ -647,11 +675,15 @@ def screen(
             timeout=160,
         )
         overlap = [a.duration_s for a in plan.actions if isinstance(a, Blend)]
-        if (
-            overlap
-            and abs(exported.frames - (timeline.frame_count - sum(overlap) * fps))
-            > len(overlap) + 1
-        ):
+        base_count = timeline.frame_count
+        for donor in {a.source_shot for a in plan.actions if isinstance(a, Layer)}:
+            base_count -= round((spans[donor - 1].end - spans[donor - 1].start) * fps)
+        for action in plan.actions:
+            if isinstance(action, Speed):
+                span = spans[action.shot - 1]
+                i, j = action.bounds(round((span.end - span.start) * fps), fps)
+                base_count += max(1, round((j - i) / action.rate)) - (j - i)
+        if overlap and abs(exported.frames - (base_count - sum(overlap) * fps)) > len(overlap) + 1:
             raise AgentInputError("实际帧数与叠化重叠时长不一致。", code="program_overlap")
         video = exported.movie
     levels = read_levels(video)
@@ -668,6 +700,16 @@ def screen(
         "a specific shot to change only for solid visible evidence of a mismatch. "
         + visual_goal(brief)[:7000]
     )
+    frames = [op for op in effects.actions if isinstance(op, FrameAction)]
+    if frames:
+        samples = []
+        if (
+            len(effects.actions) == 1
+            and len(timeline.video_tracks[0].segments) == 1
+            and frames[0].tool not in {"speed", "reverse", "audio_gain"}
+        ):
+            samples = witnesses(unfiltered, video, frames[0], timeline.frame_count, fps)
+        prompt = review_context(brief, effects.actions, samples)
     slots = storyboard_slots(brief) if is_sequence(brief) and not effects.actions else []
     motion_issue = None
     if len(primary_segments(cut.state)) == 1 and (slide := explicit_camera_slide(brief)):
@@ -749,6 +791,14 @@ def produce(
                 for i, c in enumerate(t.segments[:24], 1)
             ],
         }
+        if pan := moves(brief):
+            data["required_box_parameters"] = pan
+        if fixed := frame_arguments(brief):
+            data["required_frame_parameters"] = fixed
+            data["parameter_rule"] = (
+                "请在相应的 edit 调用中直接使用给定参数值。每个参数名只写一次。"
+                "出现 gain 时用 grade 工具。只给 first_frame 时就是单帧。"
+            )
         sequence = is_sequence(brief)
         picture_order: list[int] = []
         rejected: dict[tuple[int, ...], str] = {}

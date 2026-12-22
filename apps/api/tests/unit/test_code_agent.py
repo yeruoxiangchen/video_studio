@@ -873,3 +873,116 @@ def test_storyboard_repair_requires_the_rendered_shot_to_contradict_the_brief():
     assert "2" in repair and "街道" in repair and "拿起" not in repair
     with pytest.raises(AgentInputError):
         storyboard_critique(board, {})
+
+
+def test_frame_program_keeps_distinct_windows_and_rebinds_the_layer():
+    from camcat.domain.reducer import reduce_commands
+    from videostudio.code_edit import apply_program, remember
+    from videostudio.program import execute
+
+    base = session()
+    text = (
+        "for frame in [3,10]:\n    edit('mono',shot=1,first_frame=frame)\n"
+        "edit('pip',shot=1,source_shot=3,w=0.2,h=0.2)"
+    )
+    a = apply_program(base, execute(text, [{}] * 3))
+    assert [v.first_frame for v in a.effects.actions] == [3, 10, None]
+    cmd = remember(a, text, "shotcut", ["checked"], 1)
+    saved = base.model_copy(update={"state": reduce_commands(base.state, [cmd]).project})
+    b = apply_program(saved, execute("arrange([3,1,2])", [{}] * 3))
+    assert [v.shot for v in b.effects.actions] == [2, 2, 2]
+    assert b.effects.actions[-1].source_shot == 1
+    with pytest.raises(AgentInputError):
+        apply_program(saved, execute("edit('cut_clip',shot=1,start_s=1,end_s=2)", [{}] * 3))
+
+
+@pytest.mark.parametrize(
+    "text,bad,good",
+    [
+        (
+            "只把第 12 帧调暗 30%",
+            "edit('brightness',shot=1,level=0.7)",
+            "edit('grade',shot=1,gain=0.7,first_frame=12)",
+        ),
+        (
+            "第 13 至 35 帧变成黑白",
+            "edit('mono',shot=1,first_frame=12,last_frame=35)",
+            "edit('mono',shot=1,first_frame=13,last_frame=35)",
+        ),
+        ("加局部马赛克", "edit('mosaic',shot=1)", "edit('mosaic',shot=1,w=0.3,h=0.4)"),
+        ("把背景虚化", "edit('blur',shot=1)", "edit('background_blur',shot=1)"),
+        ("以 1.5 倍速播放", "edit('speed',shot=1,rate=2)", "edit('speed',shot=1,rate=1.5)"),
+    ],
+)
+def test_explicit_frame_intent_survives_routing_and_repair(text, bad, good):
+    from videostudio.code_run import check_intent, is_sequence, only_publish
+    from videostudio.program import execute
+
+    assert not only_publish(text) and not is_sequence("完整原片范围，" + text)
+    with pytest.raises(AgentInputError):
+        check_intent(session().state, execute(bad, [{}] * 3), text, False)
+    check_intent(session().state, execute(good, [{}] * 3), text, False)
+
+
+@pytest.mark.parametrize(
+    "brief,tool,params",
+    [
+        ("只将镜头的第 1 秒到第 2 秒变为黑白，起始秒为 0，其余保持彩色。", "mono", ""),
+        ("把第 1 秒到第 2 秒画面定格，保留其他画面", "freeze", ""),
+        ("第1秒到第2秒以2倍速播放", "speed", ",rate=2"),
+        ("仅把1到2秒的音量降低12分贝", "audio_gain", ",db=-12"),
+    ],
+)
+def test_repair_criteria_reject_shifted_time_boundaries(brief, tool, params):
+    from videostudio.code_run import check_intent
+    from videostudio.program import execute
+
+    state = session().state
+    for timing in ["", ",start_s=0,end_s=1", ",first_frame=1,last_frame=30"]:
+        proposal = execute(f"edit('{tool}',shot=1{params}{timing})", [{}] * 3)
+        with pytest.raises(AgentInputError, match="start_s"):
+            check_intent(state, proposal, brief, False)
+    for timing in [",start_s=1,end_s=2", ",first_frame=31,last_frame=60"]:
+        proposal = execute(f"edit('{tool}',shot=1{params}{timing})", [{}] * 3)
+        check_intent(state, proposal, brief, False)
+
+
+def test_centered_box_and_named_position_use_top_left_coordinates():
+    from videostudio.code_run import check_intent
+    from videostudio.program import execute
+
+    state = session().state
+    for label, x, y in [("正中间", 0.25, 0.25), ("左上角", 0, 0), ("右下角", 0.5, 0.5)]:
+        prompt = f"仅模糊画面{label}的区域，宽高各占一半。"
+        for left, top in ((x, y), (0.5 - x, 0.5 - y), (0.5, 0.5)):
+            code = f"edit('blur',shot=1,x={left},y={top},w=0.5,h=0.5)"
+            request = execute(code, [{}] * 3)
+            if (left, top) == (x, y):
+                check_intent(state, request, prompt, False)
+            else:
+                with pytest.raises(AgentInputError, match="左上角"):
+                    check_intent(state, request, prompt, False)
+
+
+def test_strict_scope_cannot_be_satisfied_by_an_unrelated_effect():
+    from videostudio.code_run import check_intent
+    from videostudio.program import execute
+
+    state = session().state
+    request = execute("edit('mono',shot=1)\nedit('mirror',shot=1,first_frame=13)", [{}] * 3)
+    with pytest.raises(AgentInputError):
+        check_intent(state, request, "只把第 13 帧变为黑白", False)
+
+
+@pytest.mark.parametrize("axis,endpoint", [("左", "to_x"), ("上", "to_y")])
+def test_a_stationary_mask_does_not_pass_a_requested_pan(axis, endpoint):
+    from videostudio.code_run import check_intent
+    from videostudio.program import execute
+
+    state = session().state
+    brief = f"让马赛克匀速移动，{axis}边距从 10% 到 55%。"
+    code = "edit('mosaic',shot=1,x=0.1,y=0.1,w=0.3,h=0.3"
+    for suffix in ["", f",{endpoint}=0.4"]:
+        with pytest.raises(AgentInputError, match=endpoint):
+            check_intent(state, execute(code + suffix + ")", [{}] * 3), brief, False)
+    check_intent(state, execute(code + f",{endpoint}=0.55)", [{}] * 3), brief, False)

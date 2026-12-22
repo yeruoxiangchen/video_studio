@@ -8520,6 +8520,87 @@
         ],
         "title": "ApplyLocalizationRequest"
       },
+      "AudioGain": {
+        "properties": {
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "first_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Frame"
+          },
+          "last_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Frame"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "tool": {
+            "type": "string",
+            "const": "audio_gain",
+            "title": "Tool"
+          },
+          "db": {
+            "type": "number",
+            "maximum": 12.0,
+            "minimum": -96.0,
+            "title": "Db"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "shot",
+          "tool",
+          "db"
+        ],
+        "title": "AudioGain"
+      },
       "AudioSegment": {
         "properties": {
           "type": {
@@ -9483,6 +9564,108 @@
         ],
         "title": "Gain"
       },
+      "Grade": {
+        "properties": {
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "first_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Frame"
+          },
+          "last_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Frame"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "tool": {
+            "type": "string",
+            "const": "grade",
+            "title": "Tool"
+          },
+          "gain": {
+            "type": "number",
+            "maximum": 3.0,
+            "minimum": 0.0,
+            "title": "Gain",
+            "default": 1
+          },
+          "contrast": {
+            "type": "number",
+            "maximum": 3.0,
+            "minimum": 0.0,
+            "title": "Contrast",
+            "default": 1
+          },
+          "saturation": {
+            "type": "number",
+            "maximum": 3.0,
+            "minimum": 0.0,
+            "title": "Saturation",
+            "default": 1
+          },
+          "gamma": {
+            "type": "number",
+            "maximum": 4.0,
+            "minimum": 0.1,
+            "title": "Gamma",
+            "default": 1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "shot",
+          "tool"
+        ],
+        "title": "Grade"
+      },
       "GraphRunResponse": {
         "properties": {
           "graph_run_id": {
@@ -9794,6 +9977,165 @@
           "created_at"
         ],
         "title": "JobResponse"
+      },
+      "Layer": {
+        "properties": {
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "first_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Frame"
+          },
+          "last_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Frame"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "x": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "X",
+            "default": 0
+          },
+          "y": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Y",
+            "default": 0
+          },
+          "w": {
+            "type": "number",
+            "maximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "W",
+            "default": 1
+          },
+          "h": {
+            "type": "number",
+            "maximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "H",
+            "default": 1
+          },
+          "to_x": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To X"
+          },
+          "to_y": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Y"
+          },
+          "tool": {
+            "type": "string",
+            "enum": [
+              "pip",
+              "chroma_key",
+              "background_replace"
+            ],
+            "title": "Tool"
+          },
+          "source_shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Source Shot"
+          },
+          "opacity": {
+            "type": "number",
+            "maximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Opacity",
+            "default": 1
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "title": "Key",
+            "default": "#00ff00"
+          },
+          "similarity": {
+            "type": "number",
+            "maximum": 0.8,
+            "minimum": 0.01,
+            "title": "Similarity",
+            "default": 0.16
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "shot",
+          "tool",
+          "source_shot"
+        ],
+        "title": "Layer"
       },
       "LocalizationContext": {
         "properties": {
@@ -10146,6 +10488,94 @@
         ],
         "title": "LocalizationMetadata"
       },
+      "Look": {
+        "properties": {
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "first_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Frame"
+          },
+          "last_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Frame"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "tool": {
+            "type": "string",
+            "enum": [
+              "mono",
+              "invert",
+              "sepia",
+              "mirror",
+              "flip",
+              "vintage",
+              "sharpen",
+              "denoise",
+              "vignette",
+              "freeze",
+              "reverse",
+              "background_blur",
+              "background_gray"
+            ],
+            "title": "Tool"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "shot",
+          "tool"
+        ],
+        "title": "Look"
+      },
       "MediaSourceRef": {
         "properties": {
           "source_id": {
@@ -10306,7 +10736,7 @@
         "properties": {
           "actions": {
             "items": {
-              "anyOf": [
+              "oneOf": [
                 {
                   "$ref": "#/components/schemas/Trim"
                 },
@@ -10339,8 +10769,74 @@
                 },
                 {
                   "$ref": "#/components/schemas/Title"
+                },
+                {
+                  "$ref": "#/components/schemas/Look"
+                },
+                {
+                  "$ref": "#/components/schemas/Grade"
+                },
+                {
+                  "$ref": "#/components/schemas/Region"
+                },
+                {
+                  "$ref": "#/components/schemas/Zoom"
+                },
+                {
+                  "$ref": "#/components/schemas/Rotate"
+                },
+                {
+                  "$ref": "#/components/schemas/Layer"
+                },
+                {
+                  "$ref": "#/components/schemas/Speed"
+                },
+                {
+                  "$ref": "#/components/schemas/AudioGain"
                 }
-              ]
+              ],
+              "discriminator": {
+                "propertyName": "tool",
+                "mapping": {
+                  "audio_gain": "#/components/schemas/AudioGain",
+                  "background_blur": "#/components/schemas/Look",
+                  "background_gray": "#/components/schemas/Look",
+                  "background_replace": "#/components/schemas/Layer",
+                  "blur": "#/components/schemas/Region",
+                  "brightness": "#/components/schemas/Brightness",
+                  "chroma_key": "#/components/schemas/Layer",
+                  "crop": "#/components/schemas/Crop",
+                  "denoise": "#/components/schemas/Look",
+                  "fadeInAudio": "#/components/schemas/Fade",
+                  "fadeInBrightness": "#/components/schemas/Fade",
+                  "fadeOutAudio": "#/components/schemas/Fade",
+                  "fadeOutBrightness": "#/components/schemas/Fade",
+                  "flip": "#/components/schemas/Look",
+                  "freeze": "#/components/schemas/Look",
+                  "grade": "#/components/schemas/Grade",
+                  "invert": "#/components/schemas/Look",
+                  "mirror": "#/components/schemas/Look",
+                  "mono": "#/components/schemas/Look",
+                  "mosaic": "#/components/schemas/Region",
+                  "move_clip": "#/components/schemas/Move",
+                  "pip": "#/components/schemas/Layer",
+                  "remove_clip": "#/components/schemas/Remove",
+                  "remove_segment": "#/components/schemas/Drop",
+                  "reverse": "#/components/schemas/Look",
+                  "rotate": "#/components/schemas/Rotate",
+                  "sepia": "#/components/schemas/Look",
+                  "set_transition": "#/components/schemas/Blend",
+                  "sharpen": "#/components/schemas/Look",
+                  "speed": "#/components/schemas/Speed",
+                  "split_clip": "#/components/schemas/Split",
+                  "title": "#/components/schemas/Title",
+                  "trim_clip": "#/components/schemas/Trim",
+                  "vignette": "#/components/schemas/Look",
+                  "vintage": "#/components/schemas/Look",
+                  "volume": "#/components/schemas/Gain",
+                  "zoom": "#/components/schemas/Zoom"
+                }
+              }
             },
             "type": "array",
             "maxItems": 32,
@@ -10506,6 +11002,144 @@
           "source_url"
         ],
         "title": "RankedSegmentResponse"
+      },
+      "Region": {
+        "properties": {
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "first_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Frame"
+          },
+          "last_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Frame"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "x": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "X",
+            "default": 0
+          },
+          "y": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Y",
+            "default": 0
+          },
+          "w": {
+            "type": "number",
+            "maximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "W",
+            "default": 1
+          },
+          "h": {
+            "type": "number",
+            "maximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "H",
+            "default": 1
+          },
+          "to_x": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To X"
+          },
+          "to_y": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Y"
+          },
+          "tool": {
+            "type": "string",
+            "enum": [
+              "blur",
+              "mosaic"
+            ],
+            "title": "Tool"
+          },
+          "strength": {
+            "type": "integer",
+            "maximum": 96.0,
+            "minimum": 2.0,
+            "title": "Strength",
+            "default": 16
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "shot",
+          "tool"
+        ],
+        "title": "Region"
       },
       "RegisterSource": {
         "properties": {
@@ -10804,6 +11438,100 @@
           "target_version"
         ],
         "title": "RollbackRequest"
+      },
+      "Rotate": {
+        "properties": {
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "first_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Frame"
+          },
+          "last_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Frame"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "tool": {
+            "type": "string",
+            "const": "rotate",
+            "title": "Tool"
+          },
+          "degrees": {
+            "type": "number",
+            "maximum": 720.0,
+            "minimum": -720.0,
+            "title": "Degrees"
+          },
+          "end_degrees": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 720.0,
+                "minimum": -720.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Degrees"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "shot",
+          "tool",
+          "degrees"
+        ],
+        "title": "Rotate"
       },
       "SearchRequest": {
         "properties": {
@@ -11286,6 +12014,87 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SpeechReview"
+      },
+      "Speed": {
+        "properties": {
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "first_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Frame"
+          },
+          "last_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Frame"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "tool": {
+            "type": "string",
+            "const": "speed",
+            "title": "Tool"
+          },
+          "rate": {
+            "type": "number",
+            "maximum": 4.0,
+            "minimum": 0.25,
+            "title": "Rate"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "shot",
+          "tool",
+          "rate"
+        ],
+        "title": "Speed"
       },
       "Split": {
         "properties": {
@@ -12393,6 +13202,108 @@
           "name"
         ],
         "title": "VideoTrack"
+      },
+      "Zoom": {
+        "properties": {
+          "shot": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Shot"
+          },
+          "first_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Frame"
+          },
+          "last_frame": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 20736000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Frame"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "tool": {
+            "type": "string",
+            "const": "zoom",
+            "title": "Tool"
+          },
+          "start_zoom": {
+            "type": "number",
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "Start Zoom",
+            "default": 1
+          },
+          "end_zoom": {
+            "type": "number",
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "End Zoom"
+          },
+          "x": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "X",
+            "default": 0.5
+          },
+          "y": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Y",
+            "default": 0.5
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "shot",
+          "tool",
+          "end_zoom"
+        ],
+        "title": "Zoom"
       }
     }
   }

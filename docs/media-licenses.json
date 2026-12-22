@@ -3,6 +3,12 @@
   "note": "Licensed library imports retain source_url and license_name. User originals are transient and are not library records. Downloaded media is intentionally not committed. VideoStudio code editing tests use the CC0 flower video from MDN Interactive Examples (revision 13024db581b08fae11a0ca229497198b9b0534e7) and local generated clips. No benchmark media is bundled.",
   "sources": [
     {
+      "provider": "Intel IoT DevKit sample-videos",
+      "api": "https://github.com/intel-iot-devkit/sample-videos",
+      "license": "https://creativecommons.org/licenses/by/4.0/",
+      "usage": "VideoStudio processing evaluation only. Trimmed, scaled, recolored or composited. File URLs, audio changes and offsets are recorded in sources.json. No binary clips are bundled."
+    },
+    {
       "provider": "Pixabay",
       "api": "https://pixabay.com/api/docs/",
       "license": "https://pixabay.com/service/license-summary/",

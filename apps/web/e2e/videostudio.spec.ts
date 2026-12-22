@@ -316,3 +316,39 @@ test("direct a complete film, inspect actual cuts and revise the exported versio
     await checkRender(page, request, repaired.render_job_id, info.outputPath("revised.mp4"));
   }
 });
+
+test("single frame effects reach the MP4 through both the form and Code Agent", async ({page, request}, info) => {
+  test.skip(!media || process.env.VIDEOSTUDIO_FRAME_TEST !== "1");
+  await enterUploadedProject(page, request);
+  await page.getByRole("button", {name:"Shotcut 直接处理"}).click();
+  await page.getByLabel("处理方式").selectOption("mono");
+  await page.getByLabel("应用范围").selectOption("single");
+  await page.getByLabel("指定帧号").fill("20");
+  await page.getByRole("button", { name:"添加操作" }).click();
+  await expect(page.getByText(/黑白 · 镜头编号 1，指定帧号 20/)).toBeVisible();
+  const stream = page.waitForResponse(r => r.url().endsWith("/agent/stream") && r.request().method() === "POST");
+  await page.getByRole("button", { name:"按参数导出" }).click();
+  const events = await (await stream).text();
+  const direct = JSON.parse(/event: completed\r?\ndata: (.+)/.exec(events)![1]);
+  const check = async (id: string, index: number) => {
+    const output = info.outputPath("frame-" + index + ".mp4");
+    await checkRender(page, request, id, output);
+    const rgb = execFileSync("ffmpeg", ["-v","error","-i",output,"-vf",
+      `select=between(n\\,${index-2}\\,${index}),scale=96:54`, "-vsync","0","-pix_fmt","rgb24","-f","rawvideo","-"]);
+    const chroma = [0,1,2].map(frame => {
+      let sum = 0;
+      for (let pixel = 0; pixel < 96*54; pixel++) {
+        const start = (frame*96*54 + pixel)*3;
+        sum += Math.abs(rgb[start] - rgb[start + 1]) + Math.abs(rgb[start+1] - rgb[start+2]);
+      }
+      return sum / (96*54);
+    });
+    expect(chroma[1]).toBeLessThan(5);
+    expect(Math.min(chroma[0],chroma[2])).toBeGreaterThan(15);
+  };
+  await check(direct.render_job_id,20);
+  await page.getByRole("button", {name:"编程剪辑",exact:true}).click();
+  const agent = await edit(page,request,"只把第一个镜头的第 36 帧变成黑白，保留其他帧和完整原声，导出视频。");
+  expect(agent.session.state.metadata.code_revision.source).toContain("first_frame");
+  await check(agent.render_job_id,36);
+});

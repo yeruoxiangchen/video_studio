@@ -70,12 +70,14 @@ export CAMCAT_LIBRARY_RETRIEVAL_ENABLED=false CAMCAT_VIDEOSTUDIO_MCP_ENABLED=tru
 
 ## 工程与边界
 
+逐帧编辑示例和坐标约定见[视频处理](video-processing.md)。模型可读取每个镜头的 `fps` 和 `frame_count`。单镜头、单效果且前后时钟可对齐时，复检同时读取关键帧和邻帧的亮度、色度与画面差异。明确的帧段或移动起止位置与计划冲突时会带着原因重新规划。
+
 - 一次处理 1 至 64 个主轨镜头，最多 8 次时间线操作、32 个效果。针对完整原片的叙事排序最多对 16 段作首尾比对，分镜并排对照最多 8 格。存在联动音轨、字幕轨或转场时，单独重排主轨和删除整段时间线会被拒绝。
 - 只有按原顺序还原片段时才使用整段的声音衔接优化。独立录制、重复配乐或更换过音轨的片段可能缺少有效的衔接线索，建议核对人物动作和故事顺序。
 - 单镜头横移复检会参考实际背景位移。启用 `CAMCAT_CAMERA_GENERATION_ENABLED` 与 `CAMCAT_GENERATED_DEPTH_GUIDE_ENABLED` 且提供 minWM 和深度生成后端时，最长 5 秒的明确横移修复可先生成运镜样片，再用深度引导重拍。参考图和相机引导互斥。已有授权运镜参考另由 `CAMCAT_MOTION_REFERENCE_ENABLED` 控制。
 - 解压后使用 Shotcut 打开 `edit.mlt`。有配音、字幕或复杂轨道的原时间线会先合成底片。ZIP 包可能保留裁掉的素材，分享前请核对内容。临时原片及关联工程沿用四小时有效期。
 - `program.txt` 是本轮在工作台内运行的 Python，`revision.json` 是对应审片记录。导出使用已确认的操作，不会再次执行存档代码。
-- 指定 Remotion 时，通过 OpenTimelineIO 和官方 CLI 导入分镜、混音并渲染。在 `remotion/` 执行 `npm ci`、`npm run dev`，打开 `VideoStudio` 合成。可以继续编写 React 图层。原调色、标题和叠化已合入画面，修改这些参数请使用 Shotcut 工程。
+- 指定 Remotion 时，通过 OpenTimelineIO 和官方 CLI 导入分镜、混音并渲染。在 `remotion/` 执行 `npm ci`、`npm run dev`，打开 `VideoStudio` 合成。可以继续编写 React 图层。原生标题和叠化可在 Shotcut 工程中修改。逐帧效果已合成到素材，调整这些参数需用原片在 VideoStudio 重新导出。
 
 ## 回归入口
 
