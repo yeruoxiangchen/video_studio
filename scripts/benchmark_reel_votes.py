@@ -56,14 +56,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
     parser.add_argument("votes", nargs="+", type=Path)
+    parser.add_argument(
+        "--fit", type=Path, help="Save bounded preference weights from valid decisions."
+    )
     args = parser.parse_args()
     if len({p.resolve() for p in args.votes}) != len(args.votes):
         parser.error("Duplicate ballot path")
     try:
-        result = tally(
-            json.loads(args.results.read_bytes()), [json.loads(p.read_bytes()) for p in args.votes]
-        )
-    except ValueError as exc:
+        films = json.loads(args.results.read_bytes())
+        result = tally(films, [json.loads(p.read_bytes()) for p in args.votes])
+        if args.fit:
+            from videostudio.reel_preferences import fit
+
+            model = fit(films, result["films"])
+            with args.fit.open("x") as f:
+                f.write(model.model_dump_json(indent=2))
+            result["profile"] = model.model_dump()
+    except (ValueError, FileExistsError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

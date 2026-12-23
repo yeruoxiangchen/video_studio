@@ -26,6 +26,7 @@ test("voice-led edits send media in reference order without an empty music file"
   assert.doesNotMatch(single, /比较|平票/);
   assert.match(decisionText({edit_count: 2, selected_edit: "flow", preferred_in: ["rhythm"]}), /2 版.*连贯剪辑.*节奏/);
   assert.match(decisionText({edit_count: 3, selected_edit: "accent", story_anchors: 7, rewatched_pairs: 2}), /7 个叙事节点.*2 组/);
+  assert.match(decisionText({edit_count: 2, cut_checks: 2, source_searches: 3, confirmed_clips: 1, passage_attempts: 2, passage_repairs: 1}), /复看了 2 处切点.*补搜 3 轮.*核实 1 段.*连续返修 2 组.*采纳 1 组/);
   assert.doesNotMatch(decisionText({edit_count: 2, story_anchors: 0}), /叙事节点/);
   assert.match(stageName(.50), /方案/);
   assert.match(stageName(.55), /预览/);

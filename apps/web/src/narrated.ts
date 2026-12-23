@@ -15,7 +15,8 @@ export function stageName(progress: number): string {
   if (progress < 0.60) return "制作方案预览";
   if (progress < 0.66) return "比较节奏、构图和叙事";
   if (progress < 0.68) return "合成选定版本";
-  if (progress < 0.79) return "逐段审片";
+  if (progress < 0.771) return "逐段审片";
+  if (progress < 0.79) return "核对旁白并补搜原片";
   if (progress < 0.88) return "对照两个剪法";
   if (progress < 0.96) return "渲染返修版";
   return "打包成片和时间线";
@@ -27,14 +28,19 @@ const aspects: Record<string, string> = {rhythm: "节奏", composition: "构图"
 export function decisionText(output: Record<string, unknown>): string {
   const count = Number(output.edit_count);
   const cues = Number(output.story_anchors), pairs = Number(output.rewatched_pairs);
-  const arc = cues > 0 ? `标出 ${cues} 个叙事节点${pairs > 0 ? `，针对平票复看了 ${pairs} 组画面` : ""}。` : "";
+  const arc = cues > 0 ? `标出 ${cues} 个叙事节点${pairs > 0 ? `，针对叙事分歧复看了 ${pairs} 组画面` : ""}。` : "";
+  const cuts = Number(output.cut_checks), searches = Number(output.source_searches);
+  const groups = Number(output.passage_attempts);
+  const checks = (cuts > 0 ? `交换位置复看了 ${cuts} 处切点。` : "") +
+    (searches > 0 ? `原片补搜 ${searches} 轮，核实 ${Number(output.confirmed_clips)} 段。` : "") +
+    (groups > 0 ? `连续返修 ${groups} 组，采纳 ${Number(output.passage_repairs)} 组。` : "");
   if (count === 1 && Number(output.requested_versions) > 1) {
-    return `方案去重后保留 1 版。${arc}工程包内含预览和时间线。`;
+    return `方案去重后保留 1 版。${arc}${checks}工程包内含预览和时间线。`;
   }
   if (!(count > 1)) return "";
   const wins = Array.isArray(output.preferred_in)
     ? output.preferred_in.map(k => aspects[String(k)]).filter(Boolean).join("、") : "";
   const edit = editNames[String(output.selected_edit)] || "当前版本";
   const basis = wins ? "双向比较中获选的项目有" + wins : "结合素材重复、静止和黑帧情况择优";
-  return `比较了 ${count} 版，选用「${edit}」。${basis}。${arc}工程包内含各版预览和时间线。`;
+  return `比较了 ${count} 版，选用「${edit}」。${basis}。${arc}${checks}工程包内含各版预览和时间线。`;
 }

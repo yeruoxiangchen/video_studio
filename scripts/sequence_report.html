@@ -163,12 +163,15 @@ function openCase(index,retain){
    [names[k],v.shots,v.longest_shot.toFixed(1)+"s",(v.reused_fraction*100).toFixed(1)+"%"].forEach(s=>row.insertCell().textContent=s);
  });
  text("decision","采用「"+names[key]+"」");
- const net=r.choice.net_votes, top=net[key];
+ const net=r.profile?r.choice.weighted:r.choice.net_votes, top=net[key];
  const tied=Object.keys(net).some(k=>k!==key&&!r.choice.excluded[k]&&net[k]===top);
  const excluded=Object.keys(r.choice.excluded).map(k=>names[k]);
  text("selection",(hasPair(r)?(excluded.length?"排除额外风险较高的"+excluded.join("、")+"。":"")+
-    (tied?"有效净票持平，依照画面风险择优。":top>0?"双向比较净胜 "+top+" 票。":"采用符合约束的剪法。"):"去重后只剩一版，未计入盲选。")+
-    "本次审片试改 "+r.trials+" 处，采纳 "+r.repairs+" 处。");
+    (tied?"有效净票持平，依照画面风险择优。":r.profile?"盲选偏好加权得分 "+top+"。":top>0?"双向比较净胜 "+top+" 票。":"采用符合约束的剪法。"):"去重后只剩一版，未计入盲选。")+
+    "本次审片试改 "+r.trials+" 处，采纳 "+r.repairs+" 处。"+
+    (r.cut_checks?"交换位置复看了 "+r.cut_checks+" 处切点。":"")+
+    (r.source_searches?"原片补搜 "+r.source_searches+" 轮，核实 "+r.confirmed_clips+" 段。":"")+
+    (r.passages?.length?"连续返修 "+r.passages.length+" 组，采纳 "+r.passages.filter(p=>p.accepted).length+" 组。":""));
  el("review").href=base+"project/review.json";
  el("changes").replaceChildren();
  if(!hidden)for(const shot of r.repair_windows){
@@ -186,7 +189,7 @@ function openCase(index,retain){
    }
    el("changes").append(row);
  }
- el("arc").hidden=hidden||!r.arc.length;
+ el("arc").hidden=hidden||(!r.arc.length&&!r.cut_checks);
  el("anchors").replaceChildren();el("loops").replaceChildren();
  if(!hidden)for(const cue of r.arc){
    const scene={setup:"引入",action:"展开",payoff:"结果"}[cue.stage];
@@ -194,6 +197,10 @@ function openCase(index,retain){
  }
  const jumps=new Set(), counts={};
  for(const m of r.matches){
+   if(!hidden&&m.cut_check){
+     const t=m.cut_check.window[0];
+     for(const option of [m.a,m.b])button("loops",t.toFixed(2)+"s · 切点复看 · "+names[option],()=>{watch(options.indexOf(option));locate(t)});
+   }
    if(!hidden&&m.rewatch){
      const extra=m.rewatch;
      const row=document.createElement("div");

@@ -224,11 +224,8 @@ def diversify(
     return sorted(kept, key=lambda w: w.start)
 
 
-def scan(
-    path: Path, proxy: Path, duration: float, fps: int, limit: int, *, capacity: int = 0
-) -> list[Window]:
-    """One low-res scan and a fixed number of source seeks, independent of output length."""
-    rate = 5
+def make_proxy(path: Path, proxy: Path, rate: int = 5) -> None:
+    """Single low-res source pass, also used by offline review replay."""
     subprocess.run(
         [
             "ffmpeg",
@@ -260,6 +257,14 @@ def scan(
         timeout=240,
         check=True,
     )
+
+
+def scan(
+    path: Path, proxy: Path, duration: float, fps: int, limit: int, *, capacity: int = 0
+) -> list[Window]:
+    """One low-res scan and a fixed number of source seeks, independent of output length."""
+    rate = 5
+    make_proxy(path, proxy, rate)
     cuts = detect_scene_cuts(proxy, threshold=0.24)
     # A cut between pictures with similar luminance can still replace the entire
     # subject. Confirm weaker scene scores by a large change of colour distribution.

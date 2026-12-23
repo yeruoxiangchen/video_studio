@@ -177,7 +177,7 @@ def describe(case: dict[str, Any], root: Path) -> dict[str, Any]:
     project = root / "delivery" / "project"
     report = Comparison.model_validate_json((project / "comparison.json").read_bytes())
     master = Composition.model_validate_json((project / "timeline.json").read_bytes())
-    if rank(report.metrics, report.matches) != report.selection:
+    if rank(report.metrics, report.matches, report.profile) != report.selection:
         raise ValueError("保存的选择与双向比较记录不一致。")
     variants = project / "variants"
     steps = case.get("steps", [])
@@ -205,6 +205,11 @@ def describe(case: dict[str, Any], root: Path) -> dict[str, Any]:
         case["height"],
     ):
         raise ValueError("工程与题目不匹配。")
+    passages = review.get("passages", [])
+    searches = review.get("recovery", {}).get("searches", [])
+    attempts = review["trials"] + [
+        dict(row, shot=f"{row['shots'][0]}–{row['shots'][-1]}") for row in passages
+    ]
     return dict(
         **case,
         source_seconds=length(root / "inputs" / "source.mp4", "video"),
@@ -220,6 +225,12 @@ def describe(case: dict[str, Any], root: Path) -> dict[str, Any]:
         ],
         step_coverage=coverage,
         choice=report.selection.model_dump(),
+        prior_choice=report.prior_selection.selected if report.prior_selection else None,
+        profile=report.profile.model_dump() if report.profile else None,
+        source_searches=len(searches),
+        confirmed_clips=sum(bool(q["confirmed"]) for q in searches),
+        passages=passages,
+        cut_checks=sum(m.cut_check is not None for m in report.matches),
         matches=[
             dict(
                 a=m.a,
@@ -227,14 +238,26 @@ def describe(case: dict[str, Any], root: Path) -> dict[str, Any]:
                 votes=m.votes(),
                 windows=m.windows,
                 rewatch=m.rewatch.model_dump() if m.rewatch else None,
+                cut_check=m.cut_check.model_dump() if m.cut_check else None,
             )
             for m in report.matches
         ],
         bridges=len(story.get("bridges", {})),
-        repairs=sum(a["accepted"] for a in review["trials"]),
-        trials=len(review["trials"]),
-        repair_windows=repair_windows(review["trials"], master.fps),
+        repairs=sum(a["accepted"] for a in attempts),
+        trials=len(attempts),
+        repair_windows=repair_windows(attempts, master.fps),
     )
+
+
+def cases_for(suite: str) -> list[dict[str, Any]]:
+    if suite == "long":
+        return [*cases_for("revoiced"), *cases_for("field")]
+    if suite not in {"revoiced", "documentary", "field"}:
+        raise ValueError("未知的实拍测试集。")
+    data: list[dict[str, Any]] = json.loads(
+        Path(__file__).with_name(f"{suite}_reels.json").read_bytes()
+    )
+    return data
 
 
 def main() -> None:
@@ -246,9 +269,11 @@ def main() -> None:
     parser.add_argument("--render", action="store_true", help="Run the configured real providers.")
     parser.add_argument("--report", action="store_true", help="Read existing deliveries only.")
     parser.add_argument("--case", action="append")
-    parser.add_argument("--suite", choices=("documentary", "revoiced"), default="documentary")
+    parser.add_argument(
+        "--suite", choices=("documentary", "revoiced", "field", "long"), default="documentary"
+    )
     args = parser.parse_args()
-    cases = json.loads(Path(__file__).with_name(f"{args.suite}_reels.json").read_bytes())
+    cases = cases_for(args.suite)
     if args.case:
         cases = [c for c in cases if c["id"] in args.case]
         if {c["id"] for c in cases} != set(args.case):

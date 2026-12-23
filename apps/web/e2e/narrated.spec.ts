@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const folder = process.env.VIDEOSTUDIO_REEL_E2E;
@@ -77,13 +78,14 @@ test("narrated reel survives reload, plays and exports its edit decisions", asyn
 
 test("a long read keeps its story checks in the chosen project", async ({page}, info) => {
   const inputs = process.env.VIDEOSTUDIO_REVOICED_E2E;
-  test.skip(!inputs, "Set VIDEOSTUDIO_REVOICED_E2E to the prepared flag inputs.");
+  test.skip(!inputs, "Set VIDEOSTUDIO_REVOICED_E2E to prepared benchmark inputs.");
   const from = (name: string) => join(inputs!, name);
   await page.goto("/");
   const open = page.getByRole("button", {name: "旁白成片", exact: true});
   await open.click();
   const dialog = page.getByRole("dialog", {name: "旁白成片"});
-  await dialog.locator("textarea").fill(
+  const recipe = from("reel.json");
+  await dialog.locator("textarea").fill(existsSync(recipe) ? JSON.parse(readFileSync(recipe, "utf8")).brief :
     "Show a step-by-step flag folding demonstration in chronological order. Start with both partners, show how the triangle takes shape and finish with the handoff. Use short English titles."
   );
   await dialog.locator("input[name=voice]").setInputFiles(from("read.wav"));
@@ -102,7 +104,25 @@ test("a long read keeps its story checks in the chosen project", async ({page}, 
   const file = info.outputPath("project.zip");
   await (await download).saveAs(file);
   const entry = (name: string) => JSON.parse(execFileSync("unzip", ["-p", file, "project/" + name + ".json"], {encoding: "utf8"}));
-  const {arc, metrics, matches, selection} = entry("comparison");
+  const {arc, metrics, matches, selection, prior_selection} = entry("comparison");
+  const {recovery, passages} = entry("review");
+  expect(Array.isArray(passages)).toBe(true);
+  if (passages.length) {
+    await expect(dialog.getByText(new RegExp("连续返修 " + passages.length + " 组"))).toBeVisible();
+    for (const trial of passages) {
+      expect(trial.shots.length).toBeGreaterThanOrEqual(2);
+      if (process.env.VIDEOSTUDIO_RATER_E2E) {
+        expect(Object.keys(trial.relevance)).toEqual(trial.shots.map(String));
+      }
+    }
+  }
+  if (recovery.searches.length) {
+    await expect(dialog.getByText(new RegExp("补搜 " + recovery.searches.length + " 轮"))).toBeVisible();
+  }
+  expect(recovery.searches.length).toBeLessThanOrEqual(8);
+  expect(Object.keys(metrics)).toContain(prior_selection.selected);
+  const cuts = matches.filter((m: {cut_check: unknown}) => m.cut_check).length;
+  if (cuts) await expect(dialog.getByText(new RegExp(cuts + " 处切点"))).toBeVisible();
   expect(arc.length).toBeGreaterThan(0);
   await expect(dialog.getByText(new RegExp(arc.length + " 个叙事节点"))).toBeVisible();
   const count = Object.keys(metrics).length;

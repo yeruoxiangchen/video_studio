@@ -83,12 +83,15 @@ def run_job(
     selected = "original"
     count = 1
     strengths: set[str] = set()
-    story_anchors = rewatched_pairs = 0
+    story_anchors = rewatched_pairs = cut_checks = 0
+    searches = review.get("recovery", {}).get("searches", [])
+    passages = review.get("passages", [])
     if comparison.exists():
         result = Comparison.model_validate_json(comparison.read_bytes())
         selected = result.selection.selected
         count = len(result.metrics)
         story_anchors = len(result.arc)
+        cut_checks = sum(pair.cut_check is not None for pair in result.matches)
         rewatched_pairs = sum(pair.rewatch is not None for pair in result.matches)
         for pair in result.matches:
             if all(k not in result.selection.excluded for k in [pair.a, pair.b]):
@@ -115,6 +118,11 @@ def run_job(
         requested_versions=reel.versions,
         story_anchors=story_anchors,
         rewatched_pairs=rewatched_pairs,
+        cut_checks=cut_checks,
+        source_searches=len(searches),
+        confirmed_clips=sum(bool(q["confirmed"]) for q in searches),
+        passage_attempts=len(passages),
+        passage_repairs=sum(bool(p["accepted"]) for p in passages),
         preferred_in=sorted(strengths),
         reviewed=len(review["observations"]),
         revised=review["revised"],

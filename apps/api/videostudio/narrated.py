@@ -247,6 +247,10 @@ def describe(
     )
 
 
+def scan_path(work: Path, index: int) -> Path:
+    return work / (f"scan-{index}.mp4" if index else "scan.mp4")
+
+
 def inspect(
     reel: Reel, root: Path, work: Path, settings: Settings, progress: Progress = lambda _: None
 ) -> Evidence:
@@ -275,7 +279,7 @@ def inspect(
         if p.suffix.lower() in VIDEO and name not in reel.graphics
     }
     long = [name for name, t in durations.items() if t >= 12]
-    extra = (40 - len(files)) // max(1, len(long))
+    extra = ((36 if reel.versions > 1 else 40) - len(files)) // max(1, len(long))
     for index, (name, path) in enumerate(files.items()):
         windows: list[Window | None] = [None]
         if name in long:
@@ -283,7 +287,7 @@ def inspect(
             count = min(budget, 1 + extra, math.ceil(durations[name] / 8))
             takes = scan(
                 path,
-                work / "scan.mp4",
+                scan_path(work, index),
                 durations[name],
                 reel.fps,
                 count,

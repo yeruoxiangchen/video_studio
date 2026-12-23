@@ -15,11 +15,21 @@ from camcat.services.providers import QwenChatClient, QwenVisualAnalysisClient
 from videostudio.compose import Delivery, compose, mix_command, render_proxy
 from videostudio.composition import Composition
 from videostudio.narrated import Evidence, Progress, Reel, inspect, ordered_steps
+from videostudio.reel_alignment import rater, relevance, supports_passage
 from videostudio.reel_arc import plan_arc
 from videostudio.reel_judge import backtracks, judge
 from videostudio.reel_motion import motion
 from videostudio.reel_options import align_actions, attacks, coverage, options
 from videostudio.reel_pacing import repace
+from videostudio.reel_passage import (
+    agree,
+    compare_passage,
+    groups,
+    inverted,
+    isolate,
+    recut,
+    should_isolate,
+)
 from videostudio.reel_plan import (
     Story,
     boundaries,
@@ -31,7 +41,8 @@ from videostudio.reel_plan import (
     speech_lines,
     title_srt,
 )
-from videostudio.reel_recall import recall_subject
+from videostudio.reel_preferences import Preferences
+from videostudio.reel_recall import Recovery, recover
 from videostudio.reel_review import (
     Advice,
     apply_advice,
@@ -103,6 +114,10 @@ def audition(
         progress,
         stories=variants,
         arc=arc,
+        scorer=rater(settings),
+        profile=Preferences.model_validate_json(Path(path).read_bytes())
+        if (path := settings.videostudio_reel_preferences)
+        else None,
     )
     (work / "comparison.json").write_text(report.model_dump_json(indent=2))
     (directory / "coverage.json").write_text(
@@ -147,18 +162,20 @@ def finish(
 ) -> Delivery:
     client = QwenVisualAnalysisClient(settings)
     observations = screen(client, r, d, story, master.movie, work, progress)
-    found = None
+    found = Recovery()
     if (work / "variants").is_dir():
         progress(0.77)
         writer = QwenChatClient(settings)
         lost = review_substitutions(writer, work / "variants", story, d)
-        d, found = recall_subject(writer, client, r, d, story, observations, root, work, progress)
         if lost:
             observations = [
                 lost,
                 *(finding for finding in observations if finding.shot != lost.shot),
             ]
-    return revise(r, root, work, client, d, story, master, progress, observations, found)
+        d, found = recover(
+            writer, client, r, d, story, observations, root, work, progress, rater(settings)
+        )
+    return revise(r, root, work, client, d, story, master, progress, observations, found, settings)
 
 
 def continue_replacement(r: Reel, d: Evidence, story: Story, index: int) -> Story | None:
@@ -200,19 +217,90 @@ def revise(
     master: Delivery,
     progress: Progress,
     observations: list[Advice],
-    recalled: Advice | None,
+    recovery: Recovery,
+    settings: Settings,
 ) -> Delivery:
     """Re-render changed shots before deciding whether to keep each suggestion."""
-    if recalled:
-        observations = [
-            recalled,
-            *(finding for finding in observations if finding.shot != recalled.shot),
-        ]
+    confirmed = {q.confirmed for q in recovery.searches if q.confirmed}
+    recalled = [a for a in recovery.fixes if a.replacement in confirmed]
+    fixes = {a.shot: a for a in [*recalled, *recovery.fixes]}
+    observations = [*fixes.values(), *(a for a in observations if a.shot not in fixes)]
     ticks = boundaries(r, d, story)
     records: list[dict[str, Any]] = []
     selected = story
+    scorer = rater(settings)
     lines = speech_lines(story, d.words)
+    passages: list[dict[str, Any]] = []
+    locked: set[int] = set()
+    rotations = inverted(r, d, story) if (work / "variants").is_dir() else []
+    scheduled = (
+        groups(story, rotations)
+        + groups(story, [*recovery.fixes, *recovery.companions])
+        + groups(story, observations)
+    )
+    for batch in scheduled:
+        if len(passages) >= 2:
+            break
+        if any(x.shot in locked for x in batch):
+            continue
+        candidate = recut(r, d, selected, batch)
+        if not candidate:
+            continue
+        numbers = [a.shot for a in batch]
+        left, right = ticks[numbers[0] - 1], ticks[numbers[-1]]
+        part = excerpt(compile_story(r, d, candidate), left, right)
+        preview = render(work, root, f"batch-{numbers[0]}", part, progress, 0.79)
+        decision = compare_passage(client, r, d, story, numbers, master.movie, preview.movie, work)
+        isolated = None
+        if should_isolate(decision, numbers):
+            isolated = isolate(
+                client,
+                QwenChatClient(settings),
+                r,
+                d,
+                story,
+                numbers,
+                master.movie,
+                preview.movie,
+                work,
+                progress,
+            )
+        resolved = isolated.votes if isolated else decision
+        keep = agree(resolved, numbers)
+        scores = {}
+        if scorer:
+            for n in numbers:
+                a, b = ticks[n - 1 : n + 1]
+                scores[n] = relevance(
+                    scorer,
+                    lines[n - 1],
+                    motion(master.movie, [(a / r.fps, b / r.fps)]),
+                    motion(preview.movie, [((a - left) / r.fps, (b - left) / r.fps)]),
+                )
+            if any(s.winner() == "first" for s in scores.values()):
+                keep = False
+            elif should_isolate(resolved, numbers) and supports_passage(list(scores.values())):
+                keep = True
+        passages.append(
+            dict(
+                shots=numbers,
+                start=left,
+                end=right,
+                before=[selected.beats[n - 1].asset for n in numbers],
+                proposal=[candidate.beats[n - 1].asset for n in numbers],
+                votes=[v.model_dump() for v in decision],
+                isolated=isolated.model_dump() if isolated else None,
+                relevance={k: s.model_dump() for k, s in scores.items()},
+                accepted=keep,
+            )
+        )
+        # A rejected swap cannot be applied later one half at a time.
+        locked.update(numbers)
+        if keep:
+            selected = candidate
     for finding in observations:
+        if finding.shot in locked:
+            continue
         revised = apply_advice(selected, finding, len(d.visuals))
         if revised == selected:
             continue
@@ -229,7 +317,11 @@ def revise(
         moved = revised.source_frames.get(index + 1, 0) != selected.source_frames.get(index + 1, 0)
         # The original master is the comparison reference. Never judge an already
         # changed neighbour against the wrong take.
-        if moved and (selected.beats[index] != story.beats[index] or index + 1 in story.bridges):
+        if moved and (
+            index + 1 in locked
+            or selected.beats[index] != story.beats[index]
+            or index + 1 in story.bridges
+        ):
             continue
         end = ticks[index + 1] if moved else right
         possible = compile_story(r, d, revised)
@@ -241,10 +333,12 @@ def revise(
         before = sample(master.movie, [left + middle])[0]
         after = sample(preview.movie, [middle])[0]
         beat = story.beats[index - 1]
+        old_frames = motion(master.movie, [(left / r.fps, right / r.fps)])
+        new_frames = motion(preview.movie, [(0, (right - left) / r.fps)])
         votes = compare(
             client,
-            motion(master.movie, [(left / r.fps, right / r.fps)]),
-            motion(preview.movie, [(0, (right - left) / r.fps)]),
+            old_frames,
+            new_frames,
             repair_goal(beat.title, lines[index - 1], r.brief, index in story.bridges),
             work,
             subject_check=(
@@ -255,6 +349,15 @@ def revise(
             ),
         )
         accepted = prefer_revision(votes[0].better, votes[1].better)
+        support = None
+        if scorer and finding.replacement in confirmed and lines[index - 1].strip():
+            support = relevance(scorer, lines[index - 1], old_frames, new_frames)
+            if support.winner() == "first":
+                accepted = False
+            elif support.winner() == "second" and not prefer_revision(
+                votes[1].better, votes[0].better
+            ):
+                accepted = True
         measurement = None
         if index not in story.bridges and (goal := background_goal(beat.title)):
             old = color_check(
@@ -287,6 +390,7 @@ def revise(
                 end=right,
                 accepted=accepted,
                 background=measurement,
+                relevance=support.model_dump() if support else None,
                 before=story.beats[index - 1].model_dump(),
                 proposal=revised.beats[index - 1].model_dump(),
                 votes=[v.model_dump() for v in votes],
@@ -294,7 +398,7 @@ def revise(
         )
         if accepted:
             selected = revised
-        if len(records) == 2 + int(recalled is not None):
+        if len(records) >= 2 + len(recalled):
             break
     chosen = master
     if selected != story:
@@ -304,9 +408,12 @@ def revise(
         chosen = render(work, root, "revision", final, progress, 0.88)
     evidence = dict(
         shot_count=len(story.beats),
+        catalog_size=len(d.visuals) - len(confirmed),
         boundaries=ticks,
         observations=[a.model_dump() for a in observations],
-        source_recall=recalled.model_dump() if recalled else None,
+        source_recall=recalled[0].model_dump() if recalled else None,
+        recovery=recovery.model_dump(),
+        passages=passages,
         trials=records,
         revised=selected != story,
     )

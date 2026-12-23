@@ -1,0 +1,338 @@
+[
+  {
+    "id": "race",
+    "title": "公路赛的最后一段",
+    "source": "https://www.dvidshub.net/video/593323/b-roll-ironman-703-triathlon",
+    "credit": "Andre Heath, via DVIDS",
+    "license": "Public domain per DVIDS item page",
+    "media": "https://d34w7g4gy10iej.cloudfront.net/video/1804/DOD_105486418/DOD_105486418-1024x576-1769k.mp4",
+    "width": 960,
+    "height": 540,
+    "brief": "Create a short English sports recap from the bicycle leg. Open with one rider. Let the effort build as groups climb the hill. Let each line land before changing the subject. Finish in town. Follow chronological order. Use compact titles.",
+    "narrator": "en_US-lessac-medium",
+    "steps": [
+      {
+        "label": "骑手驶过路口",
+        "source": [
+          0.25,
+          4.6
+        ],
+        "line": "One rider sweeps past the camera at a quiet street corner."
+      },
+      {
+        "label": "锥桶标出的赛道",
+        "source": [
+          50,
+          63
+        ],
+        "line": "A row of orange cones separates the narrow bike lane from traffic."
+      },
+      {
+        "label": "逆光骑行",
+        "source": [
+          73.5,
+          78.6
+        ],
+        "line": "For a moment, the cyclists are silhouetted against the rising sun."
+      },
+      {
+        "label": "绿色路牌",
+        "source": [
+          125,
+          138
+        ],
+        "line": "The camera catches a green roadside sign as the riders pass behind it."
+      },
+      {
+        "label": "迎面爬坡",
+        "source": [
+          140,
+          161
+        ],
+        "line": "The slope gets steeper, and we see the effort on the faces coming uphill."
+      },
+      {
+        "label": "车队拉成长线",
+        "source": [
+          168,
+          181
+        ],
+        "line": "From farther away, the group stretches into a line along the green hillside."
+      },
+      {
+        "label": "近景车队",
+        "source": [
+          183,
+          198
+        ],
+        "line": "The first few riders come close enough to see their helmets and jerseys."
+      },
+      {
+        "label": "观众和彩棚",
+        "source": [
+          224,
+          236
+        ],
+        "line": "The road leads back to a crowd of spectators and colorful tents."
+      }
+    ],
+    "notice": "The appearance of U.S. Department of Defense (DoD) visual information does not imply or constitute DoD endorsement.",
+    "split": "development"
+  },
+  {
+    "id": "turtle",
+    "title": "从码头回到大海",
+    "source": "https://www.dvidshub.net/video/315757/sea-turtle-release",
+    "credit": "NOAA, via DVIDS",
+    "license": "Public domain per DVIDS item page",
+    "media": "https://d34w7g4gy10iej.cloudfront.net/video/1312/DOD_101058837/DOD_101058837-640x360-800k.mp4",
+    "width": 960,
+    "height": 540,
+    "brief": "Edit a calm English wildlife rescue story. Give the animal and the release enough time on screen. Keep events in chronological order and avoid busy cutaways. Use short titles.",
+    "narrator": "en_US-lessac-medium",
+    "steps": [
+      {
+        "label": "工作人员俯身查看",
+        "source": [
+          18,
+          29
+        ],
+        "line": "The team gathers around a blue container beside the van."
+      },
+      {
+        "label": "海龟头部特写",
+        "source": [
+          30,
+          41
+        ],
+        "line": "Inside, we get a close look at the turtle resting on a towel."
+      },
+      {
+        "label": "搬运蓝箱",
+        "source": [
+          96,
+          115
+        ],
+        "line": "Two people carry a large blue crate across the dock."
+      },
+      {
+        "label": "码头边的小船",
+        "source": [
+          120,
+          131
+        ],
+        "line": "At the edge of the dock, a small white boat is waiting."
+      },
+      {
+        "label": "船驶离岸边",
+        "source": [
+          144,
+          156
+        ],
+        "line": "The boat pulls out past the buildings and heads into open water."
+      },
+      {
+        "label": "船上工作人员",
+        "source": [
+          157,
+          178
+        ],
+        "line": "A woman in a dark cap looks out across the water."
+      },
+      {
+        "label": "将海龟放入海中",
+        "source": [
+          208,
+          237
+        ],
+        "line": "The crew leans over the side and lowers a turtle into the sea."
+      },
+      {
+        "label": "远景中的小船",
+        "source": [
+          258,
+          283
+        ],
+        "line": "We leave the crew in a wide shot of the boat against the horizon."
+      }
+    ],
+    "notice": "The appearance of U.S. Department of Defense (DoD) visual information does not imply or constitute DoD endorsement.",
+    "split": "development"
+  },
+  {
+    "id": "band",
+    "title": "从独奏到全场",
+    "source": "https://www.dvidshub.net/video/725493/marines-perform-bayou-classic-battle-bands",
+    "credit": "Haley Mathers, via DVIDS",
+    "license": "Public domain per DVIDS item page",
+    "media": "https://d34w7g4gy10iej.cloudfront.net/video/1911/DOD_107484291/DOD_107484291-1024x576-1769k.mp4",
+    "width": 960,
+    "height": 540,
+    "brief": "Make a lively English event recap. Start with the lone musician and show the different performers as the venue fills up. Cut to the spoken accents without repeating the same view. Save the large crowd for last.",
+    "narrator": "en_US-lessac-medium",
+    "steps": [
+      {
+        "label": "独自开场",
+        "source": [
+          1,
+          23
+        ],
+        "line": "One musician speaks into a microphone with a saxophone at his side."
+      },
+      {
+        "label": "乐队全景",
+        "source": [
+          49,
+          81
+        ],
+        "line": "The rest of the band stretches across the stage, with a big drum in the middle."
+      },
+      {
+        "label": "长号特写",
+        "source": [
+          101,
+          115
+        ],
+        "line": "On the left, the trombone player pushes the slide out in front of him."
+      },
+      {
+        "label": "萨克斯手舞步",
+        "source": [
+          142,
+          176
+        ],
+        "line": "A saxophone player steps forward and dances while the brass section plays."
+      },
+      {
+        "label": "白袖舞者",
+        "source": [
+          263,
+          304
+        ],
+        "line": "Dancers in black and white drop low, then spring up again."
+      },
+      {
+        "label": "后台的镲",
+        "source": [
+          306,
+          322
+        ],
+        "line": "Behind the scenes, musicians grip the round brass cymbals."
+      },
+      {
+        "label": "红衣乐手",
+        "source": [
+          324,
+          359
+        ],
+        "line": "A band dressed in red takes over a section of the arena."
+      },
+      {
+        "label": "黑金看台",
+        "source": [
+          378,
+          414
+        ],
+        "line": "Across the stands, rows of musicians in black and gold answer back."
+      }
+    ],
+    "notice": "The appearance of U.S. Department of Defense (DoD) visual information does not imply or constitute DoD endorsement.",
+    "split": "holdout"
+  },
+  {
+    "id": "dive",
+    "title": "跳伞队的一天",
+    "source": "https://www.dvidshub.net/video/940239/golden-knights-b-roll-2024",
+    "credit": "Megan Hackett, via DVIDS",
+    "license": "Public domain per DVIDS item page",
+    "media": "https://d34w7g4gy10iej.cloudfront.net/video/2410/DOD_110624200/DOD_110624200.mp4",
+    "width": 960,
+    "height": 540,
+    "brief": "Create an energetic English skydiving montage. Follow chronological order. Use the color of the smoke and different times of day as transitions, and give the beach landing a clear finish. Use short titles.",
+    "narrator": "en_US-lessac-medium",
+    "steps": [
+      {
+        "label": "空中橙烟",
+        "source": [
+          21,
+          34
+        ],
+        "line": "A team falls through the orange smoke, high over the city."
+      },
+      {
+        "label": "飞过太阳",
+        "source": [
+          57,
+          62
+        ],
+        "line": "A single jumper floats alone against a clear blue sky."
+      },
+      {
+        "label": "棒球场",
+        "source": [
+          119,
+          140
+        ],
+        "line": "Look down, and a baseball diamond comes into view."
+      },
+      {
+        "label": "双人跳伞",
+        "source": [
+          185,
+          194
+        ],
+        "line": "Two people harnessed together smile for the camera in free fall."
+      },
+      {
+        "label": "夜空火花",
+        "source": [
+          220,
+          237
+        ],
+        "line": "After dark, a shower of sparks falls over the city lights."
+      },
+      {
+        "label": "尾随飞机",
+        "source": [
+          238,
+          245
+        ],
+        "line": "The camera catches jumpers leaving the plane above the clouds."
+      },
+      {
+        "label": "橄榄球场",
+        "source": [
+          263,
+          282
+        ],
+        "line": "A football field fills the center of a crowded stadium."
+      },
+      {
+        "label": "机舱门口",
+        "source": [
+          338,
+          368
+        ],
+        "line": "Inside the aircraft, the next group gets ready to go."
+      },
+      {
+        "label": "粉红烟雾",
+        "source": [
+          535,
+          573
+        ],
+        "line": "Twin trails of bright pink smoke hang in the blue sky."
+      },
+      {
+        "label": "沙滩着陆",
+        "source": [
+          600,
+          607
+        ],
+        "line": "The team lands on the sand, with the ocean just behind them."
+      }
+    ],
+    "notice": "The appearance of U.S. Department of Defense (DoD) visual information does not imply or constitute DoD endorsement.",
+    "split": "holdout"
+  }
+]

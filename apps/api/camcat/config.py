@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     video_generation_timeout_seconds: float = Field(default=900, gt=0, le=1800)
     library_retrieval_enabled: bool = True
     videostudio_mcp_enabled: bool = False
+    videostudio_reel_preferences: str = ""
+    videostudio_reel_rerank: bool = False
     asr_base_url: str
     asr_api_key: SecretStr
     asr_model: str = "qwen3-asr-flash"
