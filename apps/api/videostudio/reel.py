@@ -23,6 +23,7 @@ from videostudio.reel_options import align_actions, attacks, coverage, options
 from videostudio.reel_pacing import repace
 from videostudio.reel_passage import (
     agree,
+    assess_stage,
     assignments,
     compare_passage,
     groups,
@@ -30,6 +31,7 @@ from videostudio.reel_passage import (
     isolate,
     match_neighbours,
     preserves_inserts,
+    reached,
     recut,
     should_isolate,
 )
@@ -383,19 +385,36 @@ def revise(
         )
         accepted = prefer_revision(votes[0].better, votes[1].better)
         support = None
+        stages = None
         if scorer and finding.replacement in confirmed and lines[index - 1].strip():
-            support = relevance(
-                scorer,
-                lines[index - 1],
-                without_titles(old_frames, reference, (left / r.fps, right / r.fps)),
-                without_titles(new_frames, part, (0, (right - left) / r.fps)),
-            )
+            clean_old = without_titles(old_frames, reference, (left / r.fps, right / r.fps))
+            clean_new = without_titles(new_frames, part, (0, (right - left) / r.fps))
+            line = lines[index - 1]
+            support = relevance(scorer, line, clean_old, clean_new)
+            rejected = prefer_revision(votes[1].better, votes[0].better)
             if support.winner() == "first" or not preserves_inserts(story, {index: support}):
                 accepted = False
-            elif support.winner() == "second" and not prefer_revision(
-                votes[1].better, votes[0].better
-            ):
+            elif support.winner() == "second" and not rejected:
                 accepted = True
+            elif (
+                not accepted
+                and not rejected
+                and any(
+                    q.confirmed == finding.replacement
+                    and q.shot == index
+                    and q.follow_up
+                    and q.follow_up.adopted
+                    for q in recovery.searches
+                )
+            ):
+                # Both shots may show the right setting. Inspect the actual
+                # ending of each export separately before breaking a tie.
+                progress(0.79)
+                original_stage = assess_stage(client, clean_old, line, work)
+                progress(0.79)
+                revised_stage = assess_stage(client, clean_new, line, work)
+                stages = dict(before=original_stage.model_dump(), after=revised_stage.model_dump())
+                accepted = reached(original_stage.status, revised_stage.status, support, rejected)
         measurement = None
         if index not in story.bridges and (goal := background_goal(beat.title)):
             old = color_check(before, reference.layers, d.visuals[beat.asset - 1], left, goal)
@@ -426,6 +445,7 @@ def revise(
                 end=right,
                 accepted=accepted,
                 background=measurement,
+                stages=stages,
                 relevance=support.model_dump() if support else None,
                 before=story.beats[index - 1].model_dump(),
                 proposal=revised.beats[index - 1].model_dump(),

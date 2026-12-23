@@ -419,3 +419,16 @@ def test_final_action_search_looks_ahead_only_in_the_same_continuous_unseen_take
     assert follow_window(start, choices, [], 7) is None
     assert follow_window(start, choices[2:], [], 3) is None
     assert follow_window(next_shot, [], [], 3) is None
+
+
+def test_outcome_review_cannot_override_a_rejection_or_confuse_approach_with_completion():
+    from videostudio.reel_alignment import Relevance
+    from videostudio.reel_passage import reached
+
+    better = Relevance(first=0.13, second=0.25)
+    assert reached("approach", "complete", better, False)
+    assert not reached("approach", "complete", better, True)
+    assert not reached("complete", "complete", better, False)
+    assert not reached("unclear", "complete", better, False)
+    assert not reached("approach", "approach", better, False)
+    assert not reached("approach", "complete", Relevance(first=0.41, second=0.27), False)
