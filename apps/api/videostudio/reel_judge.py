@@ -15,7 +15,10 @@ from pydantic import Field
 
 from videostudio.composition import Composition
 from videostudio.narrated import Evidence, Progress, Reel, ordered_steps, read_video
+from videostudio.reel_arc import Anchor, audit_arc, dispute
 from videostudio.reel_motion import Span, motion, show, viewing_windows
+from videostudio.reel_plan import Story, boundaries, speech_lines
+from videostudio.reel_review import Vote, compare
 
 Choice = Literal["first", "second", "tie"]
 
@@ -27,12 +30,21 @@ class Verdict(StrictModel):
     narrative: Choice
 
 
+class Rewatch(StrictModel):
+    shot: int
+    window: Span
+    forward: Vote
+    reverse: Vote
+
+
 class Match(StrictModel):
     a: str
     b: str
     forward: Verdict
     reverse: Verdict
     windows: list[Span] = Field(default_factory=list)
+
+    rewatch: Rewatch | None = None
 
     def votes(self) -> dict[str, str]:
         votes = {}
@@ -42,12 +54,23 @@ class Match(StrictModel):
                 votes[key] = self.a
             elif pair == ("second", "first"):
                 votes[key] = self.b
+        if self.rewatch:
+            pair_local = self.rewatch.forward.better, self.rewatch.reverse.better
+            winner = {("first", "second"): self.a, ("second", "first"): self.b}.get(pair_local)
+            if winner:
+                if votes.get("narrative", winner) == winner:
+                    votes["narrative"] = winner
+                else:
+                    # A conflicting close look cancels the wide verdict. Never add two
+                    # narrative votes just because one part was screened twice.
+                    del votes["narrative"]
         return votes
 
 
 class Metrics(StrictModel):
     cuts: int
     backtracks: int = 0
+    story_seconds: dict[int, float] = Field(default_factory=dict)
     black_seconds: float = 0
     frozen_seconds: float = 0
     reused_fraction: float = 0
@@ -243,6 +266,58 @@ class Comparison(StrictModel):
     metrics: dict[str, Metrics]
     matches: list[Match]
     selection: Selection
+    arc: list[Anchor] = Field(default_factory=list)
+
+
+def rewatch_ties(
+    client: QwenVisualAnalysisClient,
+    r: Reel,
+    d: Evidence,
+    stories: dict[str, Story],
+    films: dict[str, Path],
+    work: Path,
+    arc: list[Anchor],
+    metrics: dict[str, Metrics],
+    matches: list[Match],
+    progress: Progress,
+) -> list[Match]:
+    """Use shot assignments only to locate a discrepancy, then blind both viewing orders."""
+    first = rank(metrics, matches)
+    tied = {
+        name
+        for name, count in first.net_votes.items()
+        if name not in first.excluded and count == first.net_votes[first.selected]
+    }
+    if len(tied) < 2:
+        return matches
+    story = next(iter(stories.values()))
+    times = [n / r.fps for n in boundaries(r, d, story)]
+    lines = speech_lines(story, d.words)
+    reviewed = list(matches)
+    for i, m in enumerate(matches):
+        if m.a not in tied or m.b not in tied:
+            continue
+        anchor = dispute(
+            arc, metrics[m.a].story_seconds, metrics[m.b].story_seconds, times, m.windows
+        )
+        if not anchor:
+            continue
+        n = anchor.shot
+        span = (times[n - 1], times[n])
+        # Preserve the user read. Do not reveal the predicted winner, angle IDs,
+        # or the model-generated headline to the visual judge.
+        progress(0.66)
+        checks = compare(
+            client,
+            motion(films[m.a], [span]),
+            motion(films[m.b], [span]),
+            json.dumps(dict(spoken=lines[n - 1][:380], focus=anchor.focus), ensure_ascii=False),
+            work,
+            subject_check=True,
+        )
+        extra = Rewatch(shot=n, window=span, forward=checks[0], reverse=checks[1])
+        reviewed[i] = m.model_copy(update={"rewatch": extra})
+    return reviewed
 
 
 def judge(
@@ -254,11 +329,21 @@ def judge(
     peaks: list[int],
     work: Path,
     progress: Progress,
+    *,
+    stories: dict[str, Story] | None = None,
+    arc: list[Anchor] | None = None,
 ) -> Comparison:
     metrics = {k: measure(films[k], v, peaks) for k, v in scores.items()}
     if ordered_steps(r):
         for key, score in scores.items():
             metrics[key] = metrics[key].model_copy(update={"backtracks": backtracks(score)})
+    if arc:
+        if not stories or set(stories) != set(scores):
+            raise ValueError("叙事复核需要各候选方案的分镜。")
+        for key, story in stories.items():
+            metrics[key] = metrics[key].model_copy(
+                update={"story_seconds": audit_arc(r, d, story, arc)}
+            )
     duration = next(iter(scores.values())).frames / r.fps
     path = work / "duel.mp4"
     matches = []
@@ -310,4 +395,8 @@ def judge(
             )
             votes.append(read_video(client, path, Verdict, prompt, 300))
         matches.append(Match(a=a, b=b, forward=votes[0], reverse=votes[1], windows=windows))
-    return Comparison(metrics=metrics, matches=matches, selection=rank(metrics, matches))
+    if arc and stories:
+        matches = rewatch_ties(client, r, d, stories, films, work, arc, metrics, matches, progress)
+    return Comparison(
+        metrics=metrics, matches=matches, selection=rank(metrics, matches), arc=arc or []
+    )

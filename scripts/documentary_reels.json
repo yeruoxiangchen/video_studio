@@ -11,7 +11,7 @@
     "brief": "Edit a contemplative English landscape film. Move from hot springs to quiet rivers, then powerful rapids and Yellowstone Lake. Give the water room and use brief, readable titles. Let sweeping scenes breathe.",
     "width": 1280,
     "height": 720,
-    "license": "Public domain. See NPS Copyright and Usage Info on the source page."
+    "license": "Rights unverified. NPS directs viewers to check ownership with the host park or program."
   },
   {
     "id": "bison",
@@ -25,7 +25,7 @@
     "brief": "Cut an observational wildlife documentary in English. Follow the speakers closely. Show wild bison moving in herds, then contrast their size with survival in the winter. Favor full screen wide shots and details, with short readable captions.",
     "width": 1280,
     "height": 720,
-    "license": "Public domain. See NPS Copyright and Usage Info on the source page."
+    "license": "Rights unverified. NPS directs viewers to check ownership with the host park or program."
   },
   {
     "id": "geysers",
@@ -39,7 +39,7 @@
     "brief": "Tell an energetic story in English about the first national park and its geysers. Start with a sense of place. Build from steam and bubbling pools to eruptions. Cut with motion and speech. Short headlines.",
     "width": 1280,
     "height": 720,
-    "license": "Public domain. See NPS Copyright and Usage Info on the source page."
+    "license": "Rights unverified. NPS directs viewers to check ownership with the host park or program."
   },
   {
     "id": "range",
@@ -53,7 +53,7 @@
     "brief": "Create a vertical English nature story on wildlife interactions. Establish the habitat, show the elk and predators named by the speakers and the winter range. Protect the animals and people from cropping. Short headlines.",
     "width": 720,
     "height": 1280,
-    "license": "Public domain. See NPS Copyright and Usage Info on the source page."
+    "license": "Rights unverified. NPS directs viewers to check ownership with the host park or program."
   },
   {
     "id": "cooking",
@@ -179,6 +179,6 @@
         ]
       }
     ],
-    "license": "Public domain. See NPS Copyright and Usage Info on the source page."
+    "license": "Rights unverified. NPS directs viewers to check ownership with the host park or program."
   }
 ]

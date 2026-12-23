@@ -431,6 +431,22 @@ def _layers(
     return layers
 
 
+def protect_caption(beat: Beat, insert: Insert | None, d: Evidence) -> Beat:
+    """Choose one clear title position for the full beat, including an optional cutaway."""
+    if beat.layout not in ("cinema", "upper") or not beat.asset:
+        return beat
+    views = [d.visuals[beat.asset - 1]]
+    if insert and insert.asset <= len(d.visuals):
+        views.append(d.visuals[insert.asset - 1])
+    bands = {v.profile.caption_band for v in views if v.seconds and v.text.strip() and v.profile}
+    bands.discard("none")
+    if bands == {"bottom"} and beat.layout == "cinema":
+        return beat.model_copy(update={"layout": "upper"})
+    if bands == {"top"} and beat.layout == "upper":
+        return beat.model_copy(update={"layout": "cinema"})
+    return beat
+
+
 def compile_story(r: Reel, d: Evidence, story: Story) -> Composition:
     ticks = boundaries(r, d, story)
     n = ticks[-1]
@@ -457,8 +473,9 @@ def compile_story(r: Reel, d: Evidence, story: Story) -> Composition:
     layers = []
     for i, beat in enumerate(story.beats, 1):
         start, end = ticks[i - 1 : i + 1]
-        current = _layers(i, beat, start, end, r, d, story.source_frames.get(i, 0))
         insert = story.inserts.get(i)
+        beat = protect_caption(beat, insert, d)
+        current = _layers(i, beat, start, end, r, d, story.source_frames.get(i, 0))
         if insert is not None:
             if (
                 not beat.asset

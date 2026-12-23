@@ -15,9 +15,10 @@ from camcat.services.providers import QwenChatClient, QwenVisualAnalysisClient
 from videostudio.compose import Delivery, compose, mix_command, render_proxy
 from videostudio.composition import Composition
 from videostudio.narrated import Evidence, Progress, Reel, inspect, ordered_steps
+from videostudio.reel_arc import plan_arc
 from videostudio.reel_judge import backtracks, judge
 from videostudio.reel_motion import motion
-from videostudio.reel_options import attacks, coverage, options
+from videostudio.reel_options import align_actions, attacks, coverage, options
 from videostudio.reel_pacing import repace
 from videostudio.reel_plan import (
     Story,
@@ -66,14 +67,16 @@ def audition(
 ) -> Story:
     if r.versions == 1:
         return base
+    arc = plan_arc(writer, r, d, base)
     sheet = coverage(writer, r, d, base, progress)
+    arc = align_actions(r, d, base, sheet, arc)
     score = compile_story(r, d, base)
     audio = work / "reference.m4a"
     subprocess.run(mix_command(score, score.assets(root), audio), check=True, timeout=120)
     peaks = attacks(_read(audio, 0, score.frames / score.fps), 16000, r.fps)
-    variants = options(r, d, base, sheet, peaks)
-    if len(variants) == 1:
-        return base
+    variants = options(r, d, base, sheet, peaks, arc)
+    # Several plans may converge. Keep the one real preview and the action
+    # trace in that case. With no pair to compare, judge records zero votes.
     directory = work / "variants"
     directory.mkdir()
     scores = {}
@@ -89,7 +92,18 @@ def audition(
         stage = 0.52 + 0.08 * i / len(variants)
         progress(stage)
         render_proxy(take, root, films[name], audio, partial(progress, stage))
-    report = judge(QwenVisualAnalysisClient(settings), r, d, scores, films, peaks, work, progress)
+    report = judge(
+        QwenVisualAnalysisClient(settings),
+        r,
+        d,
+        scores,
+        films,
+        peaks,
+        work,
+        progress,
+        stories=variants,
+        arc=arc,
+    )
     (work / "comparison.json").write_text(report.model_dump_json(indent=2))
     (directory / "coverage.json").write_text(
         json.dumps({k: v.model_dump() for k, v in sheet.items()}, indent=2, ensure_ascii=False)
@@ -147,6 +161,35 @@ def finish(
     return revise(r, root, work, client, d, story, master, progress, observations, found)
 
 
+def continue_replacement(r: Reel, d: Evidence, story: Story, index: int) -> Story | None:
+    """If a new take touches itself, continue the action across the title change."""
+    asset = story.beats[index - 1].asset
+    if not asset or not d.visuals[asset - 1].seconds:
+        return story
+    previous = story.inserts.get(index - 1)
+    follows = index > 1 and (previous.asset if previous else story.beats[index - 2].asset) == asset
+    leads = (
+        index < len(story.beats)
+        and index not in story.inserts
+        and story.beats[index].asset == asset
+    )
+    if not follows and not leads:
+        return story
+    planned = source_windows(r, d, story).source_frames
+    starts = story.source_frames.copy()
+    times = boundaries(r, d, story)
+    # Move only a contiguous head, never a later occurrence or its cutaway.
+    for i in range(index if follows else index + 1, index + 2 if leads else index + 1):
+        insert = story.inserts.get(i - 1)
+        before = insert.source_frame if insert else starts.get(i - 1, 0)
+        length = times[i - 1] - (insert.at if insert else times[i - 2])
+        start = planned.get(i, 0)
+        if abs(start - before - length) > 1:
+            return None
+        starts[i] = start
+    return story.model_copy(update={"source_frames": starts})
+
+
 def revise(
     r: Reel,
     root: Path,
@@ -178,12 +221,21 @@ def revise(
         replacement = d.visuals[revised.beats[index - 1].asset - 1]
         if not replacement.can_fill(right - left, r.fps):
             continue
-        # Render only the affected scene for the ordered comparison. The full mix
-        # and every other shot in the validated master stay untouched.
+        if revised.beats[index - 1].asset != selected.beats[index - 1].asset:
+            continued = continue_replacement(r, d, revised, index)
+            if continued is None:
+                continue
+            revised = continued
+        moved = revised.source_frames.get(index + 1, 0) != selected.source_frames.get(index + 1, 0)
+        # The original master is the comparison reference. Never judge an already
+        # changed neighbour against the wrong take.
+        if moved and (selected.beats[index] != story.beats[index] or index + 1 in story.bridges):
+            continue
+        end = ticks[index + 1] if moved else right
         possible = compile_story(r, d, revised)
         if ordered_steps(r) and backtracks(possible) > backtracks(compile_story(r, d, selected)):
             continue
-        part = excerpt(possible, left, right)
+        part = excerpt(possible, left, end)
         preview = render(work, root, f"try-{index}", part, progress, 0.79)
         middle = (right - left - 1) // 2
         before = sample(master.movie, [left + middle])[0]
@@ -213,9 +265,24 @@ def revise(
             )
             measurement = dict(goal=goal, before=old, after=new)
             accepted = accepted and new >= 0.5 and new >= old - 0.05
+        neighbour = []
+        if moved and accepted:
+            # Compare only the shifted head. An unchanged insert must not mask a regression.
+            stop = revised.inserts[index + 1].at if index + 1 in revised.inserts else end
+            neighbour = compare(
+                client,
+                motion(master.movie, [(right / r.fps, stop / r.fps)]),
+                motion(preview.movie, [((right - left) / r.fps, (stop - left) / r.fps)]),
+                repair_goal(story.beats[index].title, lines[index], r.brief, False),
+                work,
+                subject_check=True,
+            )
+            accepted = not prefer_revision(neighbour[1].better, neighbour[0].better)
         records.append(
             dict(
                 shot=index,
+                continuation=index + 1 if moved else None,
+                neighbour_votes=[v.model_dump() for v in neighbour],
                 start=left,
                 end=right,
                 accepted=accepted,

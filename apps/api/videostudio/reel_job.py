@@ -83,10 +83,13 @@ def run_job(
     selected = "original"
     count = 1
     strengths: set[str] = set()
+    story_anchors = rewatched_pairs = 0
     if comparison.exists():
         result = Comparison.model_validate_json(comparison.read_bytes())
         selected = result.selection.selected
         count = len(result.metrics)
+        story_anchors = len(result.arc)
+        rewatched_pairs = sum(pair.rewatch is not None for pair in result.matches)
         for pair in result.matches:
             if all(k not in result.selection.excluded for k in [pair.a, pair.b]):
                 strengths.update(key for key, winner in pair.votes().items() if winner == selected)
@@ -109,6 +112,9 @@ def run_job(
         shot_count=review["shot_count"],
         selected_edit=selected,
         edit_count=count,
+        requested_versions=reel.versions,
+        story_anchors=story_anchors,
+        rewatched_pairs=rewatched_pairs,
         preferred_in=sorted(strengths),
         reviewed=len(review["observations"]),
         revised=review["revised"],

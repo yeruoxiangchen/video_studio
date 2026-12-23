@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
 import subprocess
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,45 @@ def step_coverage(film: Composition, steps: list[dict[str, Any]]) -> list[dict[s
     return results
 
 
+def alignment_report(
+    steps: list[dict[str, Any]],
+    visuals: list[dict[str, Any]],
+    coverage: dict[str, list[dict[str, Any]]],
+    selected: str,
+) -> dict[str, Any]:
+    """Separate missed source windows from downstream selection or timing errors."""
+    counts = {k: sum(x["aligned"] >= 0.5 for x in rows) for k, rows in coverage.items()}
+    outcomes = []
+    for step, stats in zip(steps, coverage["final"], strict=True):
+        left, right = step["source"]
+        seen = any(
+            x["offset"] < right and x["offset"] + (x["seconds"] or 0) > left for x in visuals
+        )
+        if stats["aligned"] >= 0.5:
+            outcomes.append("aligned")
+        elif stats["shown"] > 0:
+            outcomes.append("mistimed")
+        else:
+            outcomes.append("unused" if seen else "outside")
+    return dict(
+        outcomes=outcomes,
+        offered=len(steps) - outcomes.count("outside"),
+        selected=counts[selected],
+        best=max(v for k, v in counts.items() if k != "final"),
+        final=counts["final"],
+    )
+
+
+def ballot_id(folder: Path, names: list[str]) -> str:
+    """Bind a ballot to preview content, irrespective of presentation order."""
+    batch = hashlib.sha256()
+    for name in sorted(names):
+        with (folder / f"{name}.mp4").open("rb") as stream:
+            batch.update(name.encode())
+            batch.update(hashlib.file_digest(stream, "sha256").digest())
+    return batch.hexdigest()
+
+
 def audit(film: Composition, reference: Composition) -> dict[str, Any]:
     if (film.frames, film.fps, film.audio) != (reference.frames, reference.fps, reference.audio):
         raise ValueError("时长、帧率和混音必须一致。")
@@ -54,6 +95,26 @@ def repair_windows(trials: list[dict[str, Any]], fps: int) -> list[dict[str, Any
     ]
 
 
+def join_read(folder: Path, count: int, target: Path) -> list[tuple[float, float]]:
+    """A WAV per spoken step. The speech clock comes only from sample counts."""
+    spans = []
+    with wave.open(str(target), "wb") as out:
+        for index in range(1, count + 1):
+            with wave.open(str(folder / f"{index}.wav"), "rb") as src:
+                params = (src.getnchannels(), src.getsampwidth(), src.getframerate())
+                if index == 1:
+                    channels, width, rate = params
+                    out.setparams((*params, 0, "NONE", "NONE"))
+                elif params != (channels, width, rate):
+                    raise ValueError("每句旁白的采样格式必须相同。")
+                else:
+                    out.writeframesraw(bytes((rate // 2) * channels * width))
+                start = out.tell()
+                out.writeframesraw(src.readframes(src.getnframes()))
+                spans.append((start / rate, out.tell() / rate))
+    return spans
+
+
 def prepare(case: dict[str, Any], sources: Path, folder: Path) -> None:
     folder.mkdir(parents=True)
     source = folder / "source.mp4"
@@ -62,33 +123,37 @@ def prepare(case: dict[str, Any], sources: Path, folder: Path) -> None:
         os.link(src, source)
     except OSError:
         shutil.copyfile(src, source)
-    left, right = case["audio_range_s"]
-    seconds = right - left
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-nostdin",
-            "-v",
-            "error",
-            "-threads",
-            "2",
-            "-ss",
-            str(left),
-            "-i",
-            str(source),
-            "-vn",
-            "-t",
-            str(seconds),
-            "-ar",
-            "48000",
-            "-ac",
-            "2",
-            "-af",
-            f"afade=in:d=0.1,afade=out:st={seconds - 0.25:.3f}:d=0.25",
-            str(folder / "read.wav"),
-        ],
-        check=True,
-    )
+    if "audio_range_s" not in case:
+        spans = join_read(sources / case["id"], len(case["steps"]), folder / "read.wav")
+        (folder / "voice.json").write_text(json.dumps(spans))
+    else:
+        left, right = case["audio_range_s"]
+        seconds = right - left
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-v",
+                "error",
+                "-threads",
+                "2",
+                "-ss",
+                str(left),
+                "-i",
+                str(source),
+                "-vn",
+                "-t",
+                str(seconds),
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-af",
+                f"afade=in:d=0.1,afade=out:st={seconds - 0.25:.3f}:d=0.25",
+                str(folder / "read.wav"),
+            ],
+            check=True,
+        )
     r = Reel(
         brief=case["brief"],
         pictures=[source.name],
@@ -98,7 +163,13 @@ def prepare(case: dict[str, Any], sources: Path, folder: Path) -> None:
         height=case["height"],
     )
     (folder / "reel.json").write_text(r.model_dump_json(indent=2))
-    credits = {key: case[key] for key in ("source", "credit", "license", "audio_range_s")}
+    credits = {
+        key: case[key]
+        for key in ("source", "credit", "license", "audio_range_s", "media", "notice")
+        if key in case
+    }
+    if "narrator" in case:
+        credits["changes"] = "New edit with replacement narration and titles."
     (folder / "credits.json").write_text(json.dumps(credits, ensure_ascii=False, indent=2))
 
 
@@ -110,6 +181,10 @@ def describe(case: dict[str, Any], root: Path) -> dict[str, Any]:
         raise ValueError("保存的选择与双向比较记录不一致。")
     variants = project / "variants"
     steps = case.get("steps", [])
+    if "audio_range_s" not in case:
+        spans = json.loads((root / "inputs" / "voice.json").read_bytes())
+        steps = [dict(s, voice=t) for s, t in zip(steps, spans, strict=True)]
+        case = dict(case, steps=steps)
     coverage = {"final": step_coverage(master, steps)}
     rows = {}
     for name, m in report.metrics.items():
@@ -137,9 +212,24 @@ def describe(case: dict[str, Any], root: Path) -> dict[str, Any]:
         seconds=master.frames / master.fps,
         final=audit(master, master),
         edits=rows,
+        ballot_id=ballot_id(variants, list(rows)),
+        alignment=alignment_report(steps, evidence["visuals"], coverage, report.selection.selected),
+        arc=[
+            dict(**a.model_dump(), start=review["boundaries"][a.shot - 1] / master.fps)
+            for a in report.arc
+        ],
         step_coverage=coverage,
         choice=report.selection.model_dump(),
-        matches=[dict(a=m.a, b=m.b, votes=m.votes(), windows=m.windows) for m in report.matches],
+        matches=[
+            dict(
+                a=m.a,
+                b=m.b,
+                votes=m.votes(),
+                windows=m.windows,
+                rewatch=m.rewatch.model_dump() if m.rewatch else None,
+            )
+            for m in report.matches
+        ],
         bridges=len(story.get("bridges", {})),
         repairs=sum(a["accepted"] for a in review["trials"]),
         trials=len(review["trials"]),
@@ -156,8 +246,9 @@ def main() -> None:
     parser.add_argument("--render", action="store_true", help="Run the configured real providers.")
     parser.add_argument("--report", action="store_true", help="Read existing deliveries only.")
     parser.add_argument("--case", action="append")
+    parser.add_argument("--suite", choices=("documentary", "revoiced"), default="documentary")
     args = parser.parse_args()
-    cases = json.loads(Path(__file__).with_name("documentary_reels.json").read_bytes())
+    cases = json.loads(Path(__file__).with_name(f"{args.suite}_reels.json").read_bytes())
     if args.case:
         cases = [c for c in cases if c["id"] in args.case]
         if {c["id"] for c in cases} != set(args.case):

@@ -1,0 +1,357 @@
+[
+  {
+    "id": "flag",
+    "title": "从展开到交接",
+    "source": "https://www.dvidshub.net/video/755390/properly-fold-us-flag",
+    "credit": "Shay Stuart / Matthew Hilborn, via DVIDS",
+    "license": "Public domain per DVIDS item page",
+    "media": "https://d34w7g4gy10iej.cloudfront.net/video/2006/DOD_107847043/DOD_107847043-1024x576-1769k.mp4",
+    "width": 960,
+    "height": 540,
+    "brief": "Cut a step-by-step English demonstration of folding a flag. Keep the process in chronological order. Alternate wide and detail shots. Leave the blue triangle and the handoff for the end. Keep the hands visible with very short titles.",
+    "narrator": "en_US-lessac-medium",
+    "steps": [
+      {
+        "label": "完整展开",
+        "source": [
+          8.8,
+          13.5
+        ],
+        "line": "The two partners stand apart, holding the American flag open between them."
+      },
+      {
+        "label": "对折成长条",
+        "source": [
+          13.5,
+          25.5
+        ],
+        "line": "They fold it lengthwise, bringing the edges together to form a long narrow strip."
+      },
+      {
+        "label": "折出第一个角",
+        "source": [
+          25.5,
+          35.5
+        ],
+        "line": "Look closely as the hands lift a striped corner into the first triangle."
+      },
+      {
+        "label": "连续翻折",
+        "source": [
+          38.5,
+          51.5
+        ],
+        "line": "Fingers hold each crease in place as the red and white stripes roll over again."
+      },
+      {
+        "label": "露出星区",
+        "source": [
+          54.5,
+          63.5
+        ],
+        "line": "Now the last stripes disappear and the blue field of stars fills the frame."
+      },
+      {
+        "label": "收紧末端",
+        "source": [
+          63.5,
+          67.7
+        ],
+        "line": "A gloved hand helps tuck the loose end into the blue fold."
+      },
+      {
+        "label": "交接",
+        "source": [
+          67.7,
+          74.6
+        ],
+        "line": "Finally the two partners meet face to face and pass the folded flag across."
+      }
+    ],
+    "notice": "The appearance of U.S. Department of Defense (DoD) visual information does not imply or constitute DoD endorsement."
+  },
+  {
+    "id": "kite",
+    "title": "从教室到天空",
+    "source": "https://www.dvidshub.net/video/837813/camp-zama-community-members-make-kites-with-sagamihara-giant-kite-preservation-association",
+    "credit": "Daisuke Sato, U.S. Army Garrison – Japan, via DVIDS",
+    "license": "Public domain per DVIDS item page",
+    "media": "https://d34w7g4gy10iej.cloudfront.net/video/2204/DOD_108899818/DOD_108899818.mp4",
+    "width": 960,
+    "height": 540,
+    "brief": "Make an English mini documentary about a kite-making workshop in Japan. Start with families learning indoors. Focus on personal details before moving outdoors. Show the giant kite and end with a group portrait. Use short headlines.",
+    "narrator": "en_US-lessac-medium",
+    "steps": [
+      {
+        "label": "室内课堂",
+        "source": [
+          1,
+          11.7
+        ],
+        "line": "Inside a busy gym, families gather at long tables to make their own kites."
+      },
+      {
+        "label": "动手帮忙",
+        "source": [
+          12,
+          22.5
+        ],
+        "line": "An instructor leans over the table and guides the work with his hands."
+      },
+      {
+        "label": "示范结构",
+        "source": [
+          41,
+          45
+        ],
+        "line": "At the wall, a teacher holds up a frame to show how it fits together."
+      },
+      {
+        "label": "孩子画风筝",
+        "source": [
+          99.7,
+          104.9
+        ],
+        "line": "A young girl sits at the table, carefully decorating her kite."
+      },
+      {
+        "label": "户外展示",
+        "source": [
+          105,
+          118.7
+        ],
+        "line": "Outside, a mother and daughter hold up their colorful cartoon designs."
+      },
+      {
+        "label": "巨型风筝",
+        "source": [
+          131.5,
+          139.4
+        ],
+        "line": "Then a much bigger kite appears, with bold red and green characters."
+      },
+      {
+        "label": "飞上天空",
+        "source": [
+          139.5,
+          151.6
+        ],
+        "line": "Look up as the giant kite lifts into the sky over the field."
+      },
+      {
+        "label": "集体合照",
+        "source": [
+          205,
+          210
+        ],
+        "line": "The day ends with everyone posing together for a group photograph."
+      }
+    ],
+    "notice": "The appearance of U.S. Department of Defense (DoD) visual information does not imply or constitute DoD endorsement."
+  },
+  {
+    "id": "pasta",
+    "title": "手工意面的一餐",
+    "source": "https://commons.wikimedia.org/wiki/File:Cooking_with_Laura_Homemade_Pasta.webm",
+    "credit": "Northampton Community Television, Cooking with Laura Homemade Pasta, via Wikimedia Commons",
+    "license": "CC BY 3.0 https://creativecommons.org/licenses/by/3.0/",
+    "media": "https://upload.wikimedia.org/wikipedia/commons/d/d7/Cooking_with_Laura_Homemade_Pasta.webm",
+    "width": 960,
+    "height": 540,
+    "brief": "Cut a chronological step-by-step pasta recipe in English. Follow the hands through making and shaping dough, then preparing the sauce and cooking. Save the final taste for the ending. Give the actions room. Short titles.",
+    "narrator": "en_US-lessac-medium",
+    "steps": [
+      {
+        "label": "量取面粉",
+        "source": [
+          22,
+          48
+        ],
+        "line": "Laura starts by measuring semolina flour into a glass mixing bowl."
+      },
+      {
+        "label": "搅拌面团",
+        "source": [
+          91,
+          139.8
+        ],
+        "line": "Inside the bowl, the flour and water come together into a rough dough."
+      },
+      {
+        "label": "台面揉面",
+        "source": [
+          145,
+          176.5
+        ],
+        "line": "On the work surface, she kneads with the heels of both hands."
+      },
+      {
+        "label": "切开面团",
+        "source": [
+          208,
+          219.4
+        ],
+        "line": "After a rest, a metal scraper divides the dough into smaller pieces."
+      },
+      {
+        "label": "塑形",
+        "source": [
+          253,
+          289.5
+        ],
+        "line": "Her fingertips press and shape each small piece into a little ear."
+      },
+      {
+        "label": "装盘待煮",
+        "source": [
+          290,
+          299.8
+        ],
+        "line": "The shaped pasta rests in rows on a dark baking tray."
+      },
+      {
+        "label": "切洗蔬菜",
+        "source": [
+          306,
+          351
+        ],
+        "line": "She slices the leeks and rinses the rings in a bowl of water."
+      },
+      {
+        "label": "研磨蒜泥",
+        "source": [
+          355.5,
+          380.4
+        ],
+        "line": "Next she rubs garlic against a fine grater over the wooden board."
+      },
+      {
+        "label": "挤柠檬汁",
+        "source": [
+          445,
+          473.5
+        ],
+        "line": "A yellow hand press squeezes fresh lemon juice into a glass bowl."
+      },
+      {
+        "label": "炒制酱底",
+        "source": [
+          489,
+          556.5
+        ],
+        "line": "At the stove the leeks soften in a hot frying pan."
+      },
+      {
+        "label": "面食下锅",
+        "source": [
+          588,
+          606.4
+        ],
+        "line": "She slides the little ears of pasta into a steaming pot."
+      },
+      {
+        "label": "品尝成品",
+        "source": [
+          651,
+          663.5
+        ],
+        "line": "Finally Laura takes a bite and tastes the finished dish."
+      }
+    ]
+  },
+  {
+    "id": "chicken",
+    "title": "从旧食谱到餐盘",
+    "source": "https://www.dvidshub.net/video/779466/history-galley-roast-chicken",
+    "credit": "Thomas Frezza, Naval History and Heritage Command, via DVIDS",
+    "license": "Public domain per DVIDS item page",
+    "media": "https://d34w7g4gy10iej.cloudfront.net/video/2101/DOD_108127691/DOD_108127691-1024x576-1769k.mp4",
+    "width": 960,
+    "height": 540,
+    "brief": "Recount the history of a roast dinner in English. Work in chronological order. Match the vintage photos and the kitchen actions to the voiceover. Save the finished meal for the closing sequence. Keep titles brief.",
+    "narrator": "en_US-lessac-medium",
+    "steps": [
+      {
+        "label": "举起食谱书",
+        "source": [
+          17,
+          30.6
+        ],
+        "line": "In his kitchen, the host holds up a dark blue Navy cookbook."
+      },
+      {
+        "label": "黑白厨房照片",
+        "source": [
+          54.8,
+          65.8
+        ],
+        "line": "An old black and white photograph takes us inside the ship's galley."
+      },
+      {
+        "label": "食谱表格特写",
+        "source": [
+          104,
+          115
+        ],
+        "line": "A full page of printed recipes shows ingredients lined up in columns."
+      },
+      {
+        "label": "水手和大锅",
+        "source": [
+          210.8,
+          221.8
+        ],
+        "line": "Another photograph shows a whole line of sailors beside a huge kettle."
+      },
+      {
+        "label": "在案板切配菜",
+        "source": [
+          261.4,
+          265.3
+        ],
+        "line": "Back in the kitchen, the host chops vegetables on the cutting board.",
+        "source_before_review": [
+          248.5,
+          255.8
+        ]
+      },
+      {
+        "label": "整鸡放入烤盘",
+        "source": [
+          276.5,
+          277.25
+        ],
+        "line": "Now the whole chicken goes into a metal roasting pan on the counter.",
+        "source_before_review": [
+          259,
+          269.5
+        ]
+      },
+      {
+        "label": "成品餐盘特写",
+        "source": [
+          299.6,
+          312.9
+        ],
+        "line": "A close view of the tray reveals browned chicken alongside stuffing and green vegetables.",
+        "source_before_review": [
+          282.8,
+          298.8
+        ]
+      },
+      {
+        "label": "端盘展示",
+        "source": [
+          313.6,
+          320
+        ],
+        "line": "The host lifts the finished tray to show the camera the entire meal.",
+        "source_before_review": [
+          299.5,
+          313
+        ]
+      }
+    ],
+    "notice": "The appearance of U.S. Department of Defense (DoD) visual information does not imply or constitute DoD endorsement."
+  }
+]

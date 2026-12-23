@@ -26,10 +26,15 @@ const aspects: Record<string, string> = {rhythm: "节奏", composition: "构图"
 
 export function decisionText(output: Record<string, unknown>): string {
   const count = Number(output.edit_count);
+  const cues = Number(output.story_anchors), pairs = Number(output.rewatched_pairs);
+  const arc = cues > 0 ? `标出 ${cues} 个叙事节点${pairs > 0 ? `，针对平票复看了 ${pairs} 组画面` : ""}。` : "";
+  if (count === 1 && Number(output.requested_versions) > 1) {
+    return `方案去重后保留 1 版。${arc}工程包内含预览和时间线。`;
+  }
   if (!(count > 1)) return "";
   const wins = Array.isArray(output.preferred_in)
     ? output.preferred_in.map(k => aspects[String(k)]).filter(Boolean).join("、") : "";
   const edit = editNames[String(output.selected_edit)] || "当前版本";
   const basis = wins ? "双向比较中获选的项目有" + wins : "结合素材重复、静止和黑帧情况择优";
-  return `比较了 ${count} 版，选用「${edit}」。${basis}。工程包内含各版预览和时间线。`;
+  return `比较了 ${count} 版，选用「${edit}」。${basis}。${arc}工程包内含各版预览和时间线。`;
 }

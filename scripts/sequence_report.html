@@ -6,7 +6,7 @@
 main{max-width:1280px;margin:auto;padding:28px 4% 52px}header,nav,.controls,.line{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
 header{margin-bottom:22px;justify-content:space-between}b{font-weight:600}header b{font-size:20px;letter-spacing:-.7px}
 button,a{color:inherit;font:inherit;cursor:pointer}button{padding:8px 15px;border-radius:8px;border:1px solid #35443f;background:#19201e;text-align:left}
-button:hover{border-color:#dbecaf}button[aria-pressed=true]{background:#d6eda5;color:#151f18;border-color:#d6eda5}
+button{overflow-wrap:anywhere;max-width:100%}button:hover{border-color:#dbecaf}button[aria-pressed=true]{background:#d6eda5;color:#151f18;border-color:#d6eda5}
 button:focus-visible,a:focus-visible{outline:3px solid #eac376}small,.muted,.notes{font-size:13px;color:#adb9b1}
 h1{font-size:clamp(26px,3.3vw,43px);font-weight:570;letter-spacing:-1px;line-height:1.15;margin:25px 0 10px}
 h2{font-size:17px;font-weight:500;margin:0 0 12px}p{margin:9px 0}
@@ -35,6 +35,7 @@ summary{cursor:pointer}details{border-top:1px solid #34413e;padding:12px 0;margi
 <h2>讲到这一步时，画面跟上了吗？</h2>
 <p class="notes" id="stepcount"></p>
 <div class="controls" id="cues"></div>
+<p id="audit"></p><p id="lost" class="notes"></p>
 <p class="notes">按旁白时间跳转。✓ 表示指定动作与对应旁白至少重叠半秒。△ 表示动作出现在其他时刻，或重叠过短。— 表示没用到标注片段。此处只计算时间线重合，其他角度也可能适合。</p>
 </div>
 </section>
@@ -49,9 +50,12 @@ summary{cursor:pointer}details{border-top:1px solid #34413e;padding:12px 0;margi
 <h2 id="decision"></h2>
 <table><thead><tr><th>剪法</th><th>镜头</th><th>最长</th><th>重复</th></tr></thead><tbody id="stats"></tbody></table>
 <p class="muted" id="selection"></p>
-<div id="changes"></div>
+<div id="changes"></div><div id="loops"></div>
+<details id="arc" hidden><summary>查看全片叙事节点</summary>
+<p class="notes">按原话定位。节点用来选镜头和安排复看，只有画面评审可以计票。</p>
+<div id="anchors" class="controls"></div></details>
 <a id="review">查看局部试剪记录</a></div>
-<h2 style="margin-top:20px">跳到对比片段</h2>
+<h2 id="jumpTitle" style="margin-top:20px">跳到对比片段</h2>
 <div id="jump"></div>
 <p class="notes" id="votes"></p>
 <a id="record">查看双向评审记录</a>
@@ -67,7 +71,7 @@ summary{cursor:pointer}details{border-top:1px solid #34413e;padding:12px 0;margi
 <details><summary>怎么看这些数据</summary>
 <p>每版共享相同的声音、时长和标题时间。预览为 10 帧每秒，交付版经过全片分段审看，可能含局部返修。</p>
 <p>重复占比按同一视频被重复剪入的源时间计算。最长镜头按画面轨计时，纯文字卡不计入。少重复、切得快都不能单独说明作品更好。</p>
-<p>模型分两次观看同一对剪法，交换位置后仍选中同一版的维度才计票。候选有明显额外黑帧、长时间静止或重复时优先排除。有效净票相同再比较这些风险。记录中包含实际播放窗口、意见和未采纳的判断。</p></details>
+<p>模型分两次观看同一对剪法，交换位置后仍选中同一版的维度才计票。候选有明显额外黑帧、长时间静止或重复时优先排除。净票并列时，若某个叙事节点疑似漏剪，先单独换位复看这一段。仍然平票时按技术风险选择。记录中包含实际播放窗口、意见和未采纳的判断。</p></details>
 </main>
 <script type="application/json" id="data">__DATA__</script>
 <script>
@@ -76,6 +80,8 @@ const list=JSON.parse(el("data").textContent), names={original:"原始分镜",fl
 const dims={rhythm:"节奏",composition:"构图",narrative:"叙事"};
 let options=[],current=-1,active,base,pending=null;
 const blind=new URLSearchParams(location.search).has("blind"),orders={},choices={};
+function hasPair(r){return Object.keys(r.edits).length>1}
+function pendingVote(r){return blind&&hasPair(r)&&!choices[r.id]}
 function shuffle(keys){
  for(let i=keys.length-1;i>0;i--){
    const j=Math.floor(Math.random()*(i+1));[keys[i],keys[j]]=[keys[j],keys[i]];
@@ -84,9 +90,9 @@ function shuffle(keys){
 }
 function pick(tied){
  const id=list[active].id;
- if(!blind||choices[id]||player.readyState<1)return;
+ if(!pendingVote(list[active])||player.readyState<1)return;
  const choice=options[current];
- choices[id]={order:options,choice:tied?null:choice,letter:tied?null:"ABC"[current]};
+ choices[id]={ballot_id:list[active].ballot_id,order:options,choice:tied?null:choice,letter:tied?null:"ABC"[current]};
  openCase(active,choice);
 }
 el("pick").onclick=()=>pick(false);
@@ -104,11 +110,17 @@ function locate(t){
  if(pending)pending.pos=t;else player.currentTime=t;
 }
 function stepsFor(name){
- const r=list[active],hidden=!r.steps?.length||(blind&&!choices[r.id]);
+ const r=list[active],hidden=!r.steps?.length||pendingVote(r);
  el("steps").hidden=hidden;
  el("cues").replaceChildren();
  if(hidden)return;
- const data=r.step_coverage[name];
+ const data=r.step_coverage[name], score=r.alignment;
+ text("audit","交付版对齐 "+score.final+"/"+r.steps.length+" 步。候选素材覆盖 "+score.offered+" 步，备选方案中最高对齐 "+score.best+" 步。");
+ const gaps={outside:"取材未覆盖",unused:"已取材但没剪入",mistimed:"剪入时间偏差"};
+ text("lost",Object.entries(gaps).map(([k,label])=>{
+   const group=r.steps.filter((_,i)=>score.outcomes[i]===k).map(s=>s.label);
+   return group.length?label+" · "+group.join("、"):"";
+ }).filter(Boolean).join("　"));
  text("stepcount",names[name]+" · 用过 "+data.filter(s=>s.shown>0).length+" 个动作片段，其中与讲解对上 "+data.filter(s=>s.aligned>=.5).length+" 个，共 "+data.length+" 个步骤。");
  r.steps.forEach((s,i)=>{
    const v=data[i], icon=v.aligned>=.5?"✓":v.shown>0?"△":"—";
@@ -135,7 +147,7 @@ function openCase(index,retain){
  active=index;current=-1;base=r.id+"/delivery/";choose("cases",index);
  text("title",r.title);text("meta","原片 "+Math.round(r.source_seconds)+" 秒   /   观察 "+r.windows+" 段   /   成片 "+r.seconds.toFixed(1)+" 秒   /   "+r.width+" × "+r.height);
  player.className=r.height>r.width?"portrait":"";
- const choice=choices[r.id], hidden=blind&&!choice;
+ const choice=choices[r.id], hidden=pendingVote(r);
  el("ballot").hidden=!hidden;
  for(const id of ["verdict","votes","record","download"])el(id).hidden=hidden;
  el("export").hidden=!Object.keys(choices).length;
@@ -154,8 +166,8 @@ function openCase(index,retain){
  const net=r.choice.net_votes, top=net[key];
  const tied=Object.keys(net).some(k=>k!==key&&!r.choice.excluded[k]&&net[k]===top);
  const excluded=Object.keys(r.choice.excluded).map(k=>names[k]);
- text("selection",(excluded.length?"排除额外风险较高的"+excluded.join("、")+"。":"")+
-    (tied?"有效净票持平，依照画面风险择优。":top>0?"双向比较净胜 "+top+" 票。":"采用符合约束的剪法。")+
+ text("selection",(hasPair(r)?(excluded.length?"排除额外风险较高的"+excluded.join("、")+"。":"")+
+    (tied?"有效净票持平，依照画面风险择优。":top>0?"双向比较净胜 "+top+" 票。":"采用符合约束的剪法。"):"去重后只剩一版，未计入盲选。")+
     "本次审片试改 "+r.trials+" 处，采纳 "+r.repairs+" 处。");
  el("review").href=base+"project/review.json";
  el("changes").replaceChildren();
@@ -174,19 +186,42 @@ function openCase(index,retain){
    }
    el("changes").append(row);
  }
+ el("arc").hidden=hidden||!r.arc.length;
+ el("anchors").replaceChildren();el("loops").replaceChildren();
+ if(!hidden)for(const cue of r.arc){
+   const scene={setup:"引入",action:"展开",payoff:"结果"}[cue.stage];
+   button("anchors",cue.start.toFixed(1)+"s · "+scene+" · "+cue.focus,()=>locate(cue.start));
+ }
  const jumps=new Set(), counts={};
  for(const m of r.matches){
+   if(!hidden&&m.rewatch){
+     const extra=m.rewatch;
+     const row=document.createElement("div");
+     const at=extra.window[0];
+     row.className="controls";
+     row.append("复看 "+at.toFixed(2)+"s");
+     for(const key of [m.a,m.b]){
+       const b=document.createElement("button");
+       b.dataset.pair=m.a+"-"+m.b;
+       b.textContent=names[key];
+       b.onclick=()=>{watch(options.indexOf(key));locate(at)};
+       row.append(b);
+     }
+     el("loops").append(row);
+   }
    for(const span of m.windows)jumps.add(Math.round(span[0]*10)/10);
    if(r.choice.excluded[m.a]||r.choice.excluded[m.b])continue;
    for(const [dim,winner] of Object.entries(m.votes)){
      if(winner===key)counts[dim]=(counts[dim]||0)+1;
    }
  }
- text("votes",Object.keys(counts).length?"双向观看均支持所选版本的维度包括"+Object.keys(counts).map(k=>dims[k]).join("、")+"。":"入围方案换位后，模型未给所选版本一致的偏好票。");
- el("jump").replaceChildren();
+ text("votes",!hasPair(r)?"":Object.keys(counts).length?"双向观看均支持所选版本的维度包括"+Object.keys(counts).map(k=>dims[k]).join("、")+"。":"入围方案换位后，模型未给所选版本一致的偏好票。");
+ el("jumpTitle").hidden=!jumps.size;el("jump").replaceChildren();
  [...jumps].sort((a,b)=>a-b).forEach(t=>button("jump",t.toFixed(1)+" s",()=>locate(t)));
  text("desc",r.brief);el("source").href=r.source;text("source",r.credit+" ↗");
- text("track","剪辑素材取自完整原片。声音固定使用原片第 "+r.audio_range_s.join(" 至 ")+" 秒的连续片段。");
+ const note=r.audio_range_s?"原声取自第 "+r.audio_range_s.join(" 至 ")+" 秒。":
+   "画面重新剪辑，另配独立旁白并添加标题。评测使用 Piper "+r.narrator+"。";
+ text("track",[note,r.license,r.notice].filter(Boolean).join(" "));
  el("record").href=base+"project/comparison.json";el("download").href=base+"final.mp4";
  if(retain){current=options.indexOf(retain);choose("edits",current);stepsFor(retain)}
  else watch(0,true);

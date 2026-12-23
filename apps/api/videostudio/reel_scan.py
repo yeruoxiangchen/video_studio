@@ -7,6 +7,7 @@ import subprocess
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -24,6 +25,9 @@ class Window:
     quality: float
 
 
+Band = Literal["none", "top", "bottom", "both"]
+
+
 class Profile(StrictModel):
     motion: float
     direction: float
@@ -34,6 +38,35 @@ class Profile(StrictModel):
     faces: int
     bottom: float
     top: float
+    caption_band: Band = "none"
+
+
+def caption_band(frames: list[np.ndarray]) -> Band:
+    """Persistent lines of small bright strokes. Ignore corners and isolated flashes."""
+    if len(frames) < 2:
+        return "none"
+    h, w = frames[0].shape[:2]
+    if h < 90 or w < 120:
+        return "none"
+    kernel = np.ones((7, 7), np.uint8)
+    last = None
+    occupied = [False, False]
+    for image in frames:
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        detail = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, kernel)
+        ink = (gray > 150) & (detail > 67)
+        if last is not None:
+            stable = (ink & last)[:, w // 8 : 7 * w // 8]
+            counts = stable.sum(axis=1)
+            for j, ratio in enumerate((0.05, 0.73)):
+                y = int(h * ratio)
+                line = counts[y : y + int(h * 0.22)]
+                if np.convolve(line, np.ones(6), mode="valid").max() >= 0.14 * w:
+                    occupied[j] = True
+        last = ink
+    if all(occupied):
+        return "both"
+    return "top" if occupied[0] else "bottom" if occupied[1] else "none"
 
 
 def select_windows(windows: list[Window], budget: int) -> list[Window]:
@@ -103,6 +136,7 @@ def profile(frames: list[np.ndarray], *, faces: bool = False) -> Profile:
         bottom=round(float(density[59:81].sum()) / total, 4) if total else 0,
         top=round(float(density[9:31].sum()) / total, 4) if total else 0,
         faces=count,
+        caption_band=caption_band(frames),
     )
 
 

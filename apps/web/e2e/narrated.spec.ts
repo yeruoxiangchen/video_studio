@@ -74,3 +74,54 @@ test("narrated reel survives reload, plays and exports its edit decisions", asyn
   expect(probe.streams.map((s: {codec_name: string}) => s.codec_name)).toEqual(["h264", "aac"]);
   expect(Number(probe.streams[0].nb_frames)).toBe(review.boundaries.at(-1));
 });
+
+test("a long read keeps its story checks in the chosen project", async ({page}, info) => {
+  const inputs = process.env.VIDEOSTUDIO_REVOICED_E2E;
+  test.skip(!inputs, "Set VIDEOSTUDIO_REVOICED_E2E to the prepared flag inputs.");
+  const from = (name: string) => join(inputs!, name);
+  await page.goto("/");
+  const open = page.getByRole("button", {name: "旁白成片", exact: true});
+  await open.click();
+  const dialog = page.getByRole("dialog", {name: "旁白成片"});
+  await dialog.locator("textarea").fill(
+    "Show a step-by-step flag folding demonstration in chronological order. Start with both partners, show how the triangle takes shape and finish with the handoff. Use short English titles."
+  );
+  await dialog.locator("input[name=voice]").setInputFiles(from("read.wav"));
+  await dialog.locator("input[name=pictures]").setInputFiles(from("source.mp4"));
+  await dialog.locator("select[name=vertical]").selectOption("false");
+  await dialog.getByRole("button", {name: "开始编排"}).click();
+  await expect(dialog.getByRole("progressbar")).toBeVisible();
+  await page.reload();
+  await open.click();
+  const archive = dialog.getByRole("link", {name: "下载工程"});
+  const failure = dialog.getByRole("alert");
+  await expect(archive.or(failure)).toBeVisible({timeout: 1400000});
+  if (await failure.isVisible()) throw new Error(await failure.innerText());
+  const download = page.waitForEvent("download");
+  await archive.click();
+  const file = info.outputPath("project.zip");
+  await (await download).saveAs(file);
+  const entry = (name: string) => JSON.parse(execFileSync("unzip", ["-p", file, "project/" + name + ".json"], {encoding: "utf8"}));
+  const {arc, metrics, matches, selection} = entry("comparison");
+  expect(arc.length).toBeGreaterThan(0);
+  await expect(dialog.getByText(new RegExp(arc.length + " 个叙事节点"))).toBeVisible();
+  const count = Object.keys(metrics).length;
+  if (count === 1) {
+    await expect(dialog.getByText(/去重后.*1 版/)).toBeVisible();
+    expect(matches).toHaveLength(0);
+    expect(selection.net_votes).toEqual({original: 0});
+  } else {
+    expect(matches).toHaveLength(count * (count - 1) / 2);
+  }
+  const shots = arc.map((cue: {shot: number}) => String(cue.shot));
+  for (const name of Object.keys(metrics)) {
+    expect(Object.keys(metrics[name].story_seconds)).toEqual(shots);
+  }
+  for (const match of matches) {
+    if (match.rewatch) expect(shots).toContain(String(match.rewatch.shot));
+  }
+  expect(entry("initial")).toEqual(entry("variants/" + selection.selected + "-story"));
+  const player = dialog.locator("video");
+  await player.evaluate(async (v: HTMLVideoElement) => { v.muted = true; await v.play(); });
+  await expect.poll(() => player.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0);
+});

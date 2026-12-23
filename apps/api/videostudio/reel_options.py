@@ -12,6 +12,7 @@ from pydantic import Field
 from scipy.signal import find_peaks, stft
 
 from videostudio.narrated import Evidence, Progress, Reel, Visual, ordered_steps
+from videostudio.reel_arc import Anchor, reservations, stable_chain
 from videostudio.reel_plan import (
     Beat,
     Insert,
@@ -315,17 +316,55 @@ def source_clock(r: Reel, d: Evidence, story: Story) -> list[float]:
     return [shift + t for t in elapsed]
 
 
+def align_actions(
+    r: Reel, d: Evidence, base: Story, sheet: dict[int, Coverage], arc: list[Anchor]
+) -> list[Anchor]:
+    """Keep similar actions in their own part of a chronological recording."""
+    if not arc or not ordered_steps(r):
+        return arc
+    used = [b.asset for b in base.beats]
+    agreed = {
+        i: asset
+        for i, asset in enumerate(used, 1)
+        if asset
+        and i not in base.bridges
+        and used.count(asset) == 1
+        and i in sheet
+        and sheet[i].preferred == asset
+    }
+    times = {i: d.visuals[x - 1].offset for i, x in agreed.items()}
+    fixed = stable_chain(times)
+    if not fixed:
+        return arc
+    result = []
+    for cue in arc:
+        i = cue.shot
+        left = max((times[j] for j in fixed if j < i), default=-1.0)
+        right = min((times[j] for j in fixed if j > i), default=float("inf"))
+        candidates = [k for k in cue.assets if left < d.visuals[k - 1].offset < right]
+        # Consensus constrains the interval, not the identity of the action.
+        # Fall back to it only if every direct observation fell outside.
+        if not candidates and i in fixed:
+            candidates = [agreed[i]]
+        if candidates:
+            result.append(cue.model_copy(update={"assets": candidates}))
+    return result
+
+
 def cast_shots(
     r: Reel,
     d: Evidence,
     base: Story,
     sheet: dict[int, Coverage],
     kinetic: bool,
+    arc: list[Anchor] | None = None,
 ) -> list[int]:
     """Keep a small beam so a rare, useful shot can be saved for the next line."""
     times = boundaries(r, d, base)
     chronological = ordered_steps(r)
     clock = source_clock(r, d, base)
+    targets = {c.shot: c.assets for c in arc or []}
+    saved = reservations(arc or [], chronological)
     paths: list[tuple[float, tuple[int, ...]]] = [(0.0, ())]
     for i, beat in enumerate(base.beats, 1):
         row = sheet.get(i)
@@ -337,6 +376,9 @@ def cast_shots(
             for index, weight in [(row.alternative, 0.29), (row.preferred, -0.18)]:
                 if 1 <= index <= len(d.visuals):
                     choices[index] = min(weight, choices.get(index, 1.0))
+        direct = targets.get(i, [])
+        for index in direct:
+            choices.setdefault(index, 0.12)
         if clock and beat.asset:
             # Look for a nearby, observed action even if neither planner proposed
             # it. Limit this to the same take and leave intentional cards alone.
@@ -352,6 +394,12 @@ def cast_shots(
                 cost = preference
                 if index:
                     v = d.visuals[index - 1]
+                    # Prefer an action in its spoken slot and keep a later reveal available.
+                    # This remains a soft cost; a cut still needs to fill the allotted time.
+                    if direct and index not in direct:
+                        cost += 1.2
+                    if saved.get(index, 0) > i:
+                        cost += 1.5
                     if clock:
                         miss = abs(v.offset - clock[i - 1])
                         cost += min(4.0, max(0.0, miss - 0.7) * 0.64)
@@ -395,9 +443,16 @@ def choose_layout(r: Reel, v: Visual, kinetic: bool) -> str:
 
 
 def alternative(
-    r: Reel, d: Evidence, base: Story, sheet: dict[int, Coverage], peaks: list[int], kinetic: bool
+    r: Reel,
+    d: Evidence,
+    base: Story,
+    sheet: dict[int, Coverage],
+    peaks: list[int],
+    kinetic: bool,
+    arc: list[Anchor] | None = None,
 ) -> Story:
-    order = cast_shots(r, d, base, sheet, kinetic)
+    order = cast_shots(r, d, base, sheet, kinetic, arc)
+    saved = reservations(arc or [], ordered_steps(r))
     times = boundaries(r, d, base)
     chronological = ordered_steps(r)
     beats: list[Beat] = []
@@ -421,7 +476,7 @@ def alternative(
             continue
         # Use a related detail or angle only when the model actually supplied one.
         for alt in [row.alternative, row.preferred, *row.angles]:
-            if not 1 <= alt <= len(d.visuals) or alt in {index, order[i]}:
+            if not 1 <= alt <= len(d.visuals) or alt in {index, order[i]} or saved.get(alt, 0) > i:
                 continue
             detail = d.visuals[alt - 1]
             if chronological and (
@@ -450,7 +505,12 @@ def alternative(
 
 
 def options(
-    r: Reel, d: Evidence, base: Story, sheet: dict[int, Coverage], peaks: list[int]
+    r: Reel,
+    d: Evidence,
+    base: Story,
+    sheet: dict[int, Coverage],
+    peaks: list[int],
+    arc: list[Anchor] | None = None,
 ) -> dict[str, Story]:
     cuts = {"original": base}
     if r.versions == 1:
@@ -458,8 +518,19 @@ def options(
     # Compare actual decisions, not different filenames for identical pictures.
     signatures = {compile_story(r, d, base).model_dump_json()}
     for name, kinetic in [("flow", False), ("accent", True)]:
-        story = alternative(r, d, base, sheet, peaks, kinetic)
+        story = alternative(r, d, base, sheet, peaks, kinetic, arc)
         key = compile_story(r, d, story).model_dump_json()
+        if key in signatures and arc:
+            # A guide can collapse two edits onto one path. Keep an independent
+            # interpretation only when it does not spend a reserved reveal early.
+            other = alternative(r, d, base, sheet, peaks, kinetic)
+            saved = reservations(arc, ordered_steps(r))
+            picks = [(i, b.asset) for i, b in enumerate(other.beats, 1)] + [
+                (i, b.asset) for i, b in other.inserts.items()
+            ]
+            if not any(saved.get(asset, 0) > i for i, asset in picks):
+                story = other
+                key = compile_story(r, d, story).model_dump_json()
         if key not in signatures:
             signatures.add(key)
             cuts[name] = story
