@@ -277,3 +277,145 @@ def test_trim_only_a_sustained_loss_of_visibility_and_keep_playback_natural():
     assert visible_window([0.7] * 9 + [0.01], 100, 100, 25) is None
     assert visible_window([0.8] * 4 + [0.01] * 2 + [0.8] * 4, 100, 100, 25) is None
     assert visible_window([0.04] * 6 + [0.01] * 4, 100, 100, 25) is None
+
+
+def test_editorial_text_never_supplies_the_subject_to_the_relevance_model():
+    import numpy as np
+    from videostudio.reel_alignment import without_titles
+    from videostudio.reel_plan import compile_story
+
+    r, d, s = scene()
+    composition = compile_story(r, d, s)
+    source = np.full((200, 100, 3), 255, dtype=np.uint8)
+    samples = without_titles([source], composition, (0.0, 3.0))
+    text = next(x for x in composition.layers if x.kind == "text" and x.start == 0)
+    _, y, _, h = text.rect
+    assert np.all(samples[0][int((y + h / 2) * 200), 50] < 255)
+    assert np.all(samples[0][0, 0] == 255)
+    assert np.all(source == 255)
+
+
+def test_correlated_gains_can_resolve_a_tie_but_a_lost_insert_needs_direct_evidence():
+    from videostudio.reel_alignment import Relevance, supports_passage
+    from videostudio.reel_passage import preserves_inserts
+    from videostudio.reel_plan import Insert
+
+    _, _, s = scene()
+    s.inserts[2] = Insert(at=150, asset=11)
+    certain = Relevance(first=0.05, second=0.8)
+    modest = Relevance(first=0.02, second=0.32)
+    assert supports_passage([modest, modest])
+    assert not supports_passage([modest, Relevance(first=0.03, second=0.06)])
+    assert not preserves_inserts(s, {2: modest, 3: certain})
+    assert preserves_inserts(s, {2: certain, 3: modest})
+
+
+def test_semantic_swaps_require_an_improvement_on_every_line_and_no_overlapping_assignment():
+    from videostudio.reel_passage import assignments
+
+    _, _, s = scene()
+    matrix = {
+        2: {2: 0.07, 3: 0.78, 4: 0.11},
+        3: {2: 0.05, 3: 0.08, 4: 0.72},
+        4: {2: 0.65, 3: 0.21, 4: 0.04},
+    }
+    # Reuse each observed angle once even where its source order differs from dialogue.
+    assert [[(x.shot, x.replacement) for x in group] for group in assignments(s, matrix)] == [
+        [(2, 2), (3, 3), (4, 4)]
+    ]
+    matrix[4][2] = 0.05
+    assert [[x.shot for x in group] for group in assignments(s, matrix)] == [[3, 4]]
+    matrix[4][3] = 0.07
+    assert assignments(s, matrix) == []
+
+
+def test_delivery_pairs_count_losses_even_when_the_total_score_is_unchanged():
+    import pytest
+
+    from scripts.benchmark_reel_pairs import changes
+
+    def sample(values):
+        return dict(
+            id="film",
+            ballot_id="identical-previews",
+            steps=[{"label": "wave"}, {"label": "run"}],
+            step_coverage={"final": [{"aligned": n} for n in values]},
+        )
+
+    a, b = sample([0.48, 2]), sample([0.5, 0.25])
+    assert changes(a, b) == {"saved": ["wave"], "lost": ["run"], "seconds": -1.73}
+    with pytest.raises(ValueError):
+        changes(a, {**b, "ballot_id": "different"})
+    with pytest.raises(ValueError):
+        changes(a, {**b, "steps": list(reversed(b["steps"]))})
+
+
+def test_editorial_titles_require_verbatim_speech_and_never_override_client_copy():
+    from videostudio.reel_titles import Heading, correct_titles
+
+    r, d, s = scene()
+    r = r.model_copy(update={"brief": 'End on "Story".'})
+    d.words[4] = d.words[4].model_copy(update={"text": "Flower 4 under a cloud"})
+    s.beats[0] = s.beats[0].model_copy(update={"title": "Big cloud"})
+    s.beats[1] = s.beats[1].model_copy(update={"title": "Big cloud"})
+    s.beats[2] = s.beats[2].model_copy(update={"title": "Big cloud"})
+    s.beats[3] = s.beats[3].model_copy(update={"title": "云朵"})
+    notes = [
+        Heading(shot=1, phrase="Flower 0"),
+        Heading(shot=2, phrase="Flower 2"),  # wrong line
+        Heading(shot=3, phrase="flow"),  # part of a word
+        Heading(shot=4, phrase="Flower 3"),  # language changes
+        Heading(shot=5, phrase="Flower 4"),  # exact client instruction
+    ]
+    fixed = correct_titles(r, d, s, notes)
+    assert fixed.beats[0].title == "Flower 0"
+    assert fixed.beats[1:] == s.beats[1:]
+    assert s.beats[0].title == "Big cloud"
+    assert correct_titles(r, d, s, [notes[0], notes[0]]) == s
+
+
+def test_title_review_can_quote_a_chinese_action_without_retiming_a_bridge():
+    from videostudio.reel_titles import Heading, correct_titles
+
+    r, d, s = scene()
+    d.words[0] = d.words[0].model_copy(update={"text": "运动员举起了奖杯。"})
+    d.words[4] = d.words[4].model_copy(update={"text": "他开始了自由落体。"})
+    s.beats[0] = s.beats[0].model_copy(update={"title": "自由落体"})
+    s.bridges[3] = 200
+    fixed = correct_titles(
+        r, d, s, [Heading(shot=1, phrase="举起了奖杯"), Heading(shot=3, phrase="Flower 2")]
+    )
+    assert fixed.beats[0].title == "举起了奖杯"
+    assert fixed.beats[2] == s.beats[2]
+    assert fixed.bridges == s.bridges
+
+
+def test_title_review_needs_a_displaced_subject_not_just_an_alternative_phrasing():
+    from videostudio.reel_titles import Heading, correct_titles
+
+    r, d, s = scene()
+    d.words[0] = d.words[0].model_copy(
+        update={"text": "The musicians hold the round brass cymbals."}
+    )
+    d.words[4] = d.words[4].model_copy(update={"text": "A saxophone player walks out."})
+    s.beats[0] = s.beats[0].model_copy(update={"title": "Round cymbals"})
+    notes = [Heading(shot=1, phrase="Brass Cymbals")]
+    assert correct_titles(r, d, s, notes) == s
+    s.beats[0] = s.beats[0].model_copy(update={"title": "Solo Sax"})
+    assert correct_titles(r, d, s, notes).beats[0].title == "Brass Cymbals"
+    d.words[1] = d.words[1].model_copy(update={"text": "This sax player comes closer."})
+    assert correct_titles(r, d, s, notes) == s
+
+
+def test_final_action_search_looks_ahead_only_in_the_same_continuous_unseen_take():
+    from videostudio.reel_recall import follow_window
+    from videostudio.reel_scan import Window
+
+    start = Window(1.0, 5.3, 4)
+    next_shot = Window(5.7, 9.25, 3)
+    choices = [start, next_shot, Window(10, 15, 4)]
+    assert follow_window(start, choices, [9.6], 3) == next_shot
+    assert follow_window(start, choices, [5.5], 3) is None
+    assert follow_window(start, choices, [], 7) is None
+    assert follow_window(start, choices[2:], [], 3) is None
+    assert follow_window(next_shot, [], [], 3) is None

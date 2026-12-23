@@ -13,6 +13,8 @@ from camcat.domain.project import StrictModel
 from camcat.services.providers import QwenRerankerClient
 from pydantic import Field
 
+from videostudio.composition import Composition
+
 
 class Relevance(StrictModel):
     first: float = Field(ge=0, le=1)
@@ -26,9 +28,9 @@ class Relevance(StrictModel):
 
 def supports_passage(scores: list[Relevance]) -> bool:
     """A large improvement cannot offset an appreciable loss on a neighbouring line."""
-    return any(s.winner() == "second" for s in scores) and all(
-        s.second >= s.first - 0.1 for s in scores
-    )
+    clear = any(s.winner() == "second" for s in scores)
+    repeated = sum(s.second - s.first >= 0.2 for s in scores) >= 2
+    return (clear or repeated) and all(s.second >= s.first - 0.1 for s in scores)
 
 
 def rater(settings: Settings) -> QwenRerankerClient | None:
@@ -86,3 +88,31 @@ def relevance(
 ) -> Relevance:
     a, b = client.rerank({"text": spoken[:480]}, [strip(first), strip(second)])
     return Relevance(first=a, second=b)
+
+
+def without_titles(
+    frames: list[np.ndarray], score: Composition, span: tuple[float, float]
+) -> list[np.ndarray]:
+    """Hide added text in the critic's copy only, including the animated entrance."""
+    start, end = span
+    labels = [
+        x
+        for x in score.layers
+        if x.kind == "text" and x.start < end * score.fps and x.end > start * score.fps
+    ]
+    result = []
+    for i, frame in enumerate(frames):
+        t = (start + (end - start) * i / len(frames)) * score.fps
+        h, w = frame.shape[:2]
+        image = frame.copy()
+        for layer in labels:
+            if not layer.start <= round(t, 5) < layer.end:
+                continue
+            rects = (layer.rect, layer.to_rect or layer.rect)
+            x1 = max(0, int(min(x for x, _, _, _ in rects) * w) - 1)
+            y1 = max(0, int(min(y for _, y, _, _ in rects) * h) - 1)
+            x2 = int(max(x + width for x, _, width, _ in rects) * w) + 2
+            y2 = int(max(y + height for _, y, _, height in rects) * h) + 2
+            image[y1:y2, x1:x2] = 24
+        result.append(image)
+    return result

@@ -15,10 +15,10 @@ from pydantic import Field
 
 from videostudio.composition import Composition
 from videostudio.narrated import Evidence, Progress, Reel, ordered_steps, read_video
-from videostudio.reel_alignment import Relevance, relevance
+from videostudio.reel_alignment import Relevance, relevance, without_titles
 from videostudio.reel_arc import Anchor, audit_arc, dispute
 from videostudio.reel_motion import Span, motion, show, viewing_windows
-from videostudio.reel_plan import Story, boundaries, speech_lines
+from videostudio.reel_plan import Story, boundaries, compile_story, speech_lines
 from videostudio.reel_preferences import Preferences
 from videostudio.reel_review import Vote, compare
 
@@ -389,7 +389,16 @@ def rewatch_ties(
         progress(0.66)
         a = motion(films[m.a], [span])
         b = motion(films[m.b], [span])
-        scores = relevance(scorer, anchor.focus, a, b) if scorer else None
+        scores = (
+            relevance(
+                scorer,
+                anchor.focus,
+                without_titles(a, compile_story(r, d, stories[m.a]), span),
+                without_titles(b, compile_story(r, d, stories[m.b]), span),
+            )
+            if scorer
+            else None
+        )
         checks = compare(
             client,
             a,

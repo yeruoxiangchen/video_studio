@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import cv2
+import numpy as np
 from camcat.agent.direction import structured
 from camcat.domain.project import StrictModel
 from camcat.media.ffmpeg import detect_scene_cuts
@@ -28,7 +29,7 @@ from videostudio.narrated import (
     resolve,
     scan_path,
 )
-from videostudio.reel_alignment import visibility, visible_window
+from videostudio.reel_alignment import Relevance, relevance, visibility, visible_window
 from videostudio.reel_arc import spoken_focus, stable_chain
 from videostudio.reel_motion import motion, show
 from videostudio.reel_plan import Story, boundaries, speech_lines
@@ -321,6 +322,69 @@ def queries(gaps: list[Gap], details: list[Missing]) -> dict[int, str]:
     return result
 
 
+def follow_window(
+    hit: Window, pool: list[Window], cuts: list[float], duration: float
+) -> Window | None:
+    """A fixed sampling boundary may split the approach from its outcome."""
+    later = min((w for w in pool if w.start >= hit.end), default=None, key=lambda w: w.start)
+    if (
+        not later
+        or later.start - hit.end > 0.55
+        or later.end - later.start < max(1.5, 0.6 * duration)
+    ):
+        return None
+    if any(hit.end <= cut <= later.start for cut in cuts):
+        return None
+    return later
+
+
+class FollowUp(StrictModel):
+    start: float
+    end: float
+    scores: Relevance
+    initial: str
+    later: str = ""
+    reason: str = ""
+    adopted: bool = False
+
+
+def check_outcome(
+    viewer: QwenVisualAnalysisClient,
+    writer: QwenChatClient,
+    scorer: QwenRerankerClient,
+    path: Path,
+    name: str,
+    work: Path,
+    quote: str,
+    current: Visual,
+    hit: Window,
+    later: Window,
+    duration: float,
+) -> tuple[FollowUp, Visual, Window]:
+    def sample(w: Window) -> list[np.ndarray]:
+        return motion(path, [(w.start, min(w.end, w.start + duration))])
+
+    scores = relevance(scorer, quote, sample(hit), sample(later))
+    audit = FollowUp(start=later.start, end=later.end, scores=scores, initial=current.description)
+    if scores.second - scores.first < 0.2:
+        return audit, current, hit
+    other = describe(viewer, path, name, work / "outcome.mp4", later)
+    verified = structured(
+        writer,
+        Confirmation,
+        "A fixed sampling boundary may split the final action from its outcome. "
+        "Return clear=true ONLY if the later observation directly shows the intended "
+        "result and the earlier one only shows preparation or approach. Same subject "
+        "or location alone is insufficient. If both show it, neither shows it or you "
+        "are uncertain, answer false. Cite the visible difference in under 18 words.",
+        dict(quote=quote, earlier=current.description, later=other.description),
+    )
+    audit = audit.model_copy(
+        update=dict(adopted=verified.clear, later=other.description, reason=verified.detail)
+    )
+    return (audit, other, later) if verified.clear else (audit, current, hit)
+
+
 class Search(StrictModel):
     focus: str
     shot: int
@@ -329,6 +393,7 @@ class Search(StrictModel):
     interval: tuple[float, float] | None
     windows: list[tuple[float, float]]
     proposed: float | None = None
+    follow_up: FollowUp | None = None
     visibility: list[float] = Field(default_factory=list)
     trimmed: tuple[float, float] | None = None
     description: str = ""
@@ -456,7 +521,8 @@ def recover(
             seconds, cuts = sources[name]
             views = [v for v in [*d.visuals, *additions] if v.path == name]
             interval = bracket(r, d, story, missing, gap.shot, seconds)
-            for group in search_rounds(unexamined(cuts, seconds, r.fps, views), interval):
+            pool = unexamined(cuts, seconds, r.fps, views)
+            for group in search_rounds(pool, interval):
                 if len(searches) >= limit:
                     break
                 progress(0.772 + 0.0008 * len(searches))
@@ -480,7 +546,25 @@ def recover(
                     continue
                 # Re-open the source, without supplying either the desired subject
                 # or the montage verdict to the captioner.
+                initial_start = hit.start
                 v = describe(viewer, path, name, work / "recovered.mp4", hit)
+                extra = None
+                if scorer and ordered_steps(r) and gap.shot == len(story.beats):
+                    duration = (ticks[-1] - ticks[-2]) / r.fps
+                    if later := follow_window(hit, pool, cuts, duration):
+                        extra, v, hit = check_outcome(
+                            viewer,
+                            writer,
+                            scorer,
+                            path,
+                            name,
+                            work,
+                            gap.quote,
+                            v,
+                            hit,
+                            later,
+                            duration,
+                        )
                 check = structured(
                     writer,
                     Confirmation,
@@ -514,7 +598,8 @@ def recover(
                 searches.append(
                     trace.model_copy(
                         update=dict(
-                            proposed=hit.start,
+                            proposed=initial_start,
+                            follow_up=extra,
                             visibility=relevance_samples,
                             trimmed=trimmed,
                             description=v.description,

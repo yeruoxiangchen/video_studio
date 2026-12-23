@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const folder = process.env.VIDEOSTUDIO_REEL_E2E;
 
@@ -133,9 +134,17 @@ test("a long read keeps its story checks in the chosen project", async ({page}, 
   } else {
     expect(matches).toHaveLength(count * (count - 1) / 2);
   }
+  const headlines = entry("variants/headlines");
+  const titles = entry("initial").beats.map((beat: {title: string}) => beat.title);
+  for (const edit of headlines) {
+    expect(titles[edit.shot - 1]).toBe(edit.after);
+    expect(edit.after).not.toEqual(edit.before);
+  }
   const shots = arc.map((cue: {shot: number}) => String(cue.shot));
   for (const name of Object.keys(metrics)) {
     expect(Object.keys(metrics[name].story_seconds)).toEqual(shots);
+    const variant = entry("variants/" + name + "-story");
+    expect(variant.beats.map((b: {title: string}) => b.title)).toEqual(titles);
   }
   for (const match of matches) {
     if (match.rewatch) expect(shots).toContain(String(match.rewatch.shot));
@@ -144,4 +153,51 @@ test("a long read keeps its story checks in the chosen project", async ({page}, 
   const player = dialog.locator("video");
   await player.evaluate(async (v: HTMLVideoElement) => { v.muted = true; await v.play(); });
   await expect.poll(() => player.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0);
+});
+
+test("blind delivery comparisons reveal changes only after the vote", async ({page}, info) => {
+  const dir = process.env.VIDEOSTUDIO_PAIRS_E2E;
+  test.skip(!dir, "Set VIDEOSTUDIO_PAIRS_E2E to the benchmark_reel_pairs output.");
+  const rows = JSON.parse(readFileSync(join(dir!, "results.json"), "utf8"));
+  const url = pathToFileURL(join(dir!, "index.html"));
+  url.search = "?blind=1";
+  await page.goto(url.href);
+  const video = page.locator("video");
+  const loaded = (position: number) => page.waitForFunction(t => {
+    const v = document.querySelector("video")!;
+    return v.readyState >= 2 && Math.abs(v.currentTime - t) < .2;
+  }, position, {timeout: 10000});
+  await expect(page.locator("#cases button")).toHaveCount(rows.length);
+  for (const [i, row] of rows.entries()) {
+    if (i) await page.locator("#cases button").nth(i).click();
+    await loaded(0);
+    await expect(page.locator("#edits button")).toHaveCount(2);
+    for (const id of ["steps", "verdict", "download", "jumpTitle"]) {
+      await expect(page.locator("#" + id)).toBeHidden();
+    }
+    const at = Math.min(3, row.seconds / 2);
+    const initial = await video.getAttribute("src");
+    await video.evaluate((v: HTMLVideoElement, t) => { v.currentTime = t; }, at);
+    await page.keyboard.press("2");
+    await loaded(at);
+    const chosen = await video.getAttribute("src");
+    expect(chosen).not.toBe(initial);
+    await page.locator(i === 1 ? "#tie" : "#pick").click();
+    await expect(video).toHaveAttribute("src", chosen!);
+    await expect(page.locator("#audit")).toContainText("→");
+    await expect(page.locator("#cues button")).toHaveCount(row.steps.length);
+    for (const label of [...row.paired.saved, ...row.paired.lost]) {
+      await expect(page.locator("#lost")).toContainText(label);
+    }
+    if (row.jumps.length) {
+      await page.locator("#jump button").first().click();
+      await loaded(row.jumps[0]);
+    }
+  }
+  const download = page.waitForEvent("download");
+  await page.locator("#save").click();
+  const file = info.outputPath("choices.json");
+  await (await download).saveAs(file);
+  const votes = JSON.parse(readFileSync(file, "utf8"));
+  for (const row of rows) expect(votes[row.id].ballot_id).toEqual(row.ballot_id);
 });

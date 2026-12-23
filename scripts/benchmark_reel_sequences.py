@@ -260,6 +260,13 @@ def cases_for(suite: str) -> list[dict[str, Any]]:
     return data
 
 
+def write_report(root: Path, results: list[dict[str, Any]]) -> None:
+    payload = json.dumps(results, ensure_ascii=False, indent=2)
+    (root / "results.json").write_text(payload)
+    template = Path(__file__).with_name("sequence_report.html").read_text()
+    (root / "index.html").write_text(template.replace("__DATA__", payload.replace("<", "\\u003c")))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
@@ -300,12 +307,7 @@ def main() -> None:
         if args.report:
             results.append(describe(case, folder))
     if results:
-        payload = json.dumps(results, ensure_ascii=False, indent=2)
-        (args.root / "results.json").write_text(payload)
-        template = Path(__file__).with_name("sequence_report.html").read_text()
-        (args.root / "index.html").write_text(
-            template.replace("__DATA__", payload.replace("<", "\\u003c"))
-        )
+        write_report(args.root, results)
 
 
 if __name__ == "__main__":

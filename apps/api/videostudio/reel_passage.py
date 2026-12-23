@@ -9,10 +9,12 @@ import cv2
 import numpy as np
 from camcat.agent.direction import structured
 from camcat.domain.project import StrictModel
-from camcat.services.providers import QwenChatClient, QwenVisualAnalysisClient
+from camcat.services.providers import QwenChatClient, QwenRerankerClient, QwenVisualAnalysisClient
 from pydantic import Field
 
+from videostudio.composition import Composition
 from videostudio.narrated import Evidence, Progress, Reel, ordered_steps, read_video
+from videostudio.reel_alignment import Relevance, strip, without_titles
 from videostudio.reel_judge import backtracks, reused_fraction
 from videostudio.reel_motion import motion, show
 from videostudio.reel_plan import Story, boundaries, compile_story, source_windows, speech_lines
@@ -95,6 +97,11 @@ def groups(story: Story, fixes: list[Advice]) -> list[list[Advice]]:
             batches.append(run[:size])
             run = run[size:]
     return batches
+
+
+def preserves_inserts(story: Story, scores: dict[int, Relevance]) -> bool:
+    """Replacing the head discards its insert too. Require a win on that very beat."""
+    return all(i not in story.inserts or score.winner() == "second" for i, score in scores.items())
 
 
 def recut(r: Reel, d: Evidence, story: Story, fixes: list[Advice]) -> Story | None:
@@ -271,3 +278,80 @@ def isolate(
             )
         )
     return Isolated(before=before, after=after, votes=votes)
+
+
+def assignments(story: Story, scores: dict[int, dict[int, float]]) -> list[list[Advice]]:
+    """Search the two derangements of a triple and the single swap of a pair."""
+    proposals = []
+    for n in scores:
+        for size in (2, 3):
+            ids = list(range(n, n + size))
+            if not all(i in scores and i in scores[i] for i in ids):
+                continue
+            for shift in range(1, size):
+                permutation = ids[shift:] + ids[:shift]
+                paired = list(zip(ids, permutation, strict=True))
+                if any(j not in scores[i] for i, j in paired):
+                    continue
+                gains = [scores[i][j] - scores[i][i] for i, j in paired]
+                if min(gains) < 0.1 or max(gains) < 0.2:
+                    continue
+                proposals.append((sum(gains), paired))
+    result = []
+    used: set[int] = set()
+    for _, pairs in sorted(proposals, reverse=True):
+        if any(i in used for i, _ in pairs):
+            continue
+        used.update(i for i, _ in pairs)
+        result.append(
+            [
+                Advice(
+                    shot=i,
+                    issue="mismatch",
+                    replacement=story.beats[j - 1].asset,
+                    reason="The neighbouring picture better matches this spoken line.",
+                )
+                for i, j in pairs
+            ]
+        )
+    return result
+
+
+def match_neighbours(
+    client: QwenRerankerClient,
+    story: Story,
+    score: Composition,
+    ticks: list[int],
+    movie: Path,
+    lines: list[str],
+    focus: set[int],
+    progress: Progress,
+) -> dict[int, dict[int, float]]:
+    """Score adjacent takes against the voice even when the user allows non-linear editing."""
+    eligible = {
+        n
+        for n, b in enumerate(story.beats, 1)
+        if b.asset
+        and lines[n - 1].strip()
+        and n not in story.bridges
+        and n not in story.inserts
+        and not background_goal(b.title)
+    }
+    pairs = sorted(
+        (n for n in eligible if n + 1 in eligible), key=lambda i: (not {i, i + 1} & focus, i)
+    )
+    slots: set[int] = set()
+    for n in pairs:
+        if len(slots | {n, n + 1}) <= 12:
+            slots.update([n, n + 1])
+    docs = {}
+    for n in sorted(slots):
+        span = ticks[n - 1] / score.fps, ticks[n] / score.fps
+        docs[n] = strip(without_titles(motion(movie, [span]), score, span))
+    matrix = {}
+    for i in docs:
+        progress(0.79)
+        nearby = [j for j in docs if abs(i - j) <= 2]
+        values = client.rerank({"text": lines[i - 1][:480]}, [docs[j] for j in nearby])
+        matrix[i] = dict(zip(nearby, values, strict=True))
+    return matrix

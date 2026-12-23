@@ -15,7 +15,7 @@ from camcat.services.providers import QwenChatClient, QwenVisualAnalysisClient
 from videostudio.compose import Delivery, compose, mix_command, render_proxy
 from videostudio.composition import Composition
 from videostudio.narrated import Evidence, Progress, Reel, inspect, ordered_steps
-from videostudio.reel_alignment import rater, relevance, supports_passage
+from videostudio.reel_alignment import rater, relevance, supports_passage, without_titles
 from videostudio.reel_arc import plan_arc
 from videostudio.reel_judge import backtracks, judge
 from videostudio.reel_motion import motion
@@ -23,10 +23,13 @@ from videostudio.reel_options import align_actions, attacks, coverage, options
 from videostudio.reel_pacing import repace
 from videostudio.reel_passage import (
     agree,
+    assignments,
     compare_passage,
     groups,
     inverted,
     isolate,
+    match_neighbours,
+    preserves_inserts,
     recut,
     should_isolate,
 )
@@ -55,6 +58,7 @@ from videostudio.reel_review import (
     sample,
     screen,
 )
+from videostudio.reel_titles import proofread
 from videostudio.sound_cuts import _read
 
 
@@ -78,6 +82,8 @@ def audition(
 ) -> Story:
     if r.versions == 1:
         return base
+    original = base
+    base = proofread(writer, r, d, base)
     arc = plan_arc(writer, r, d, base)
     sheet = coverage(writer, r, d, base, progress)
     arc = align_actions(r, d, base, sheet, arc)
@@ -90,6 +96,12 @@ def audition(
     # trace in that case. With no pair to compare, judge records zero votes.
     directory = work / "variants"
     directory.mkdir()
+    titles = [
+        dict(shot=i, before=a.title, after=b.title)
+        for i, (a, b) in enumerate(zip(original.beats, base.beats, strict=True), 1)
+        if a.title != b.title
+    ]
+    (directory / "headlines.json").write_text(json.dumps(titles, ensure_ascii=False, indent=2))
     scores = {}
     films = {}
     for i, (name, story) in enumerate(variants.items()):
@@ -229,12 +241,26 @@ def revise(
     records: list[dict[str, Any]] = []
     selected = story
     scorer = rater(settings)
+    reference = compile_story(r, d, story)
     lines = speech_lines(story, d.words)
     passages: list[dict[str, Any]] = []
     locked: set[int] = set()
     rotations = inverted(r, d, story) if (work / "variants").is_dir() else []
+    neighbours = {}
+    if scorer and (work / "variants").is_dir() and not ordered_steps(r):
+        neighbours = match_neighbours(
+            scorer,
+            story,
+            reference,
+            ticks,
+            master.movie,
+            lines,
+            {x.shot for x in recovery.gaps},
+            progress,
+        )
     scheduled = (
-        groups(story, rotations)
+        assignments(story, neighbours)
+        + groups(story, rotations)
         + groups(story, [*recovery.fixes, *recovery.companions])
         + groups(story, observations)
     )
@@ -271,13 +297,17 @@ def revise(
         if scorer:
             for n in numbers:
                 a, b = ticks[n - 1 : n + 1]
+                original_span = (a / r.fps, b / r.fps)
+                revised_span = ((a - left) / r.fps, (b - left) / r.fps)
                 scores[n] = relevance(
                     scorer,
                     lines[n - 1],
-                    motion(master.movie, [(a / r.fps, b / r.fps)]),
-                    motion(preview.movie, [((a - left) / r.fps, (b - left) / r.fps)]),
+                    without_titles(motion(master.movie, [original_span]), reference, original_span),
+                    without_titles(motion(preview.movie, [revised_span]), part, revised_span),
                 )
-            if any(s.winner() == "first" for s in scores.values()):
+            if not preserves_inserts(story, scores) or any(
+                s.winner() == "first" for s in scores.values()
+            ):
                 keep = False
             elif should_isolate(resolved, numbers) and supports_passage(list(scores.values())):
                 keep = True
@@ -291,6 +321,9 @@ def revise(
                 votes=[v.model_dump() for v in decision],
                 isolated=isolated.model_dump() if isolated else None,
                 relevance={k: s.model_dump() for k, s in scores.items()},
+                protected_inserts=[
+                    n for n, s in scores.items() if n in story.inserts and s.winner() != "second"
+                ],
                 accepted=keep,
             )
         )
@@ -351,8 +384,13 @@ def revise(
         accepted = prefer_revision(votes[0].better, votes[1].better)
         support = None
         if scorer and finding.replacement in confirmed and lines[index - 1].strip():
-            support = relevance(scorer, lines[index - 1], old_frames, new_frames)
-            if support.winner() == "first":
+            support = relevance(
+                scorer,
+                lines[index - 1],
+                without_titles(old_frames, reference, (left / r.fps, right / r.fps)),
+                without_titles(new_frames, part, (0, (right - left) / r.fps)),
+            )
+            if support.winner() == "first" or not preserves_inserts(story, {index: support}):
                 accepted = False
             elif support.winner() == "second" and not prefer_revision(
                 votes[1].better, votes[0].better
@@ -360,9 +398,7 @@ def revise(
                 accepted = True
         measurement = None
         if index not in story.bridges and (goal := background_goal(beat.title)):
-            old = color_check(
-                before, compile_story(r, d, story).layers, d.visuals[beat.asset - 1], left, goal
-            )
+            old = color_check(before, reference.layers, d.visuals[beat.asset - 1], left, goal)
             new = color_check(
                 after, part.layers, d.visuals[revised.beats[index - 1].asset - 1], 0, goal
             )
@@ -403,7 +439,7 @@ def revise(
     chosen = master
     if selected != story:
         final = compile_story(r, d, selected)
-        if final.audio != compile_story(r, d, story).audio or boundaries(r, d, selected) != ticks:
+        if final.audio != reference.audio or boundaries(r, d, selected) != ticks:
             raise ValueError("审片修改越过镜头或声音边界。")
         chosen = render(work, root, "revision", final, progress, 0.88)
     evidence = dict(
@@ -414,6 +450,7 @@ def revise(
         source_recall=recalled[0].model_dump() if recalled else None,
         recovery=recovery.model_dump(),
         passages=passages,
+        neighbour_scores=neighbours,
         trials=records,
         revised=selected != story,
     )
