@@ -74,7 +74,7 @@ export function NarratedDialog({ api, storageKey, onClose }: Props) {
         <button className={action} onClick={onClose} aria-label="关闭旁白成片"><X size={16}/></button>
       </header>
       {!jobId && <form className="grid gap-3" onSubmit={submit}>
-        <p>上传一段 3 分钟以内的旁白和 1 至 32 份画面。系统会跟随旁白选择镜头、配字、混音并检查成片。</p>
+        <p>上传一段 60 分钟以内的旁白和 1 至 32 份画面。系统会跟随旁白选择镜头、配字、混音并检查成片。</p>
         <label>创作要求<textarea className={input} required name="brief" rows={3} maxLength={12000}
           placeholder="例如，开头展示产品，价格单独出现，结尾保留品牌名。"/></label>
         <label>旁白录音<input name="voice" type="file" required accept={audio} className={input}/></label>
@@ -83,10 +83,10 @@ export function NarratedDialog({ api, storageKey, onClose }: Props) {
           <label>背景音乐（可选）<input name="music" type="file" accept={audio} className={input}/></label>
           <label>音效（可选）<input name="sounds" type="file" multiple accept={audio} className={input}/></label>
           <label>画幅<select className={input} name="vertical"><option value="true">竖屏 9∶16</option><option value="false">横屏 16∶9</option></select></label>
-          <label>时长（秒）<input type="number" className={input} name="duration" min="1" max="180" step="0.1" placeholder="跟随旁白"/></label>
+          <label>时长（秒）<input type="number" className={input} name="duration" min="1" max="3600" step="0.1" placeholder="跟随旁白"/></label>
         </div>
         <label>剪辑方案<select className={input} name="versions" defaultValue="3">
-          <option value="3">最多 3 版 · 比较分镜、连贯性和声音重音</option>
+          <option value="3">最多 3 版 · 比较选镜和连贯性</option>
           <option value="2">最多 2 版 · 比较不同剪法</option>
           <option value="1">1 版 · 直接审片</option>
         </select></label>

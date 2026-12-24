@@ -30,14 +30,14 @@ class Insert(StrictModel):
 
 
 class Story(StrictModel):
-    beats: list[Beat] = Field(min_length=1, max_length=96)
+    beats: list[Beat] = Field(min_length=1, max_length=480)
     source_frames: dict[int, int] = Field(default_factory=dict)
     inserts: dict[int, Insert] = Field(default_factory=dict)
     bridges: dict[int, int] = Field(default_factory=dict)
 
 
 def frame_count(r: Reel, d: Evidence) -> int:
-    return round((r.duration or d.duration) * r.fps)
+    return min(round((r.duration or d.duration) * r.fps), int(2 * d.duration * r.fps + 1e-7))
 
 
 def boundaries(r: Reel, d: Evidence, story: Story) -> list[int]:
@@ -447,12 +447,16 @@ def protect_caption(beat: Beat, insert: Insert | None, d: Evidence) -> Beat:
     return beat
 
 
-def compile_story(r: Reel, d: Evidence, story: Story) -> Composition:
-    ticks = boundaries(r, d, story)
+def soundtrack(r: Reel, d: Evidence, story: Story, ticks: list[int]) -> list[Sound]:
     n = ticks[-1]
     audio = [
         Sound(
-            id="voice", role="voice", start=0, end=n, source=r.voice, speed=d.duration * r.fps / n
+            id="voice",
+            role="voice",
+            start=0,
+            end=n,
+            source=r.voice,
+            speed=min(2, max(0.5, d.duration * r.fps / n)),
         )
     ]
     if r.music:
@@ -470,6 +474,30 @@ def compile_story(r: Reel, d: Evidence, story: Story) -> Composition:
                     fade_out=min(0.65, end / r.fps / 3),
                 )
             )
+    for i, beat in enumerate(story.beats, 1):
+        start, end = ticks[i - 1 : i + 1]
+        if beat.sound:
+            cue = r.sounds[beat.sound - 1]
+            stop = min(end, start + round(r.fps * 0.82), start + int(d.sounds[cue] * r.fps))
+            if stop > start:
+                audio.append(
+                    Sound(
+                        id=f"accent{i}",
+                        source=cue,
+                        role="sfx",
+                        start=start,
+                        end=stop,
+                        gain_db=-26,
+                        fade_out=min(0.1, (stop - start) / r.fps / 2),
+                    )
+                )
+    return audio
+
+
+def compile_story(r: Reel, d: Evidence, story: Story) -> Composition:
+    ticks = boundaries(r, d, story)
+    n = ticks[-1]
+    audio = soundtrack(r, d, story, ticks)
     layers = []
     for i, beat in enumerate(story.beats, 1):
         start, end = ticks[i - 1 : i + 1]
@@ -496,21 +524,6 @@ def compile_story(r: Reel, d: Evidence, story: Story) -> Composition:
         if i in story.bridges:
             current = [x for x in current if x.source or x.id.endswith("_background")]
         layers.extend(current)
-        if beat.sound:
-            cue = r.sounds[beat.sound - 1]
-            stop = min(end, start + round(r.fps * 0.82), start + int(d.sounds[cue] * r.fps))
-            if stop > start:
-                audio.append(
-                    Sound(
-                        id=f"accent{i}",
-                        source=cue,
-                        role="sfx",
-                        start=start,
-                        end=stop,
-                        gain_db=-26,
-                        fade_out=min(0.1, (stop - start) / r.fps / 2),
-                    )
-                )
     return Composition(
         width=r.width, height=r.height, frames=n, fps=r.fps, layers=layers, audio=audio
     )

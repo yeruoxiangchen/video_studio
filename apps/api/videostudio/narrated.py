@@ -35,7 +35,7 @@ class Reel(StrictModel):
     music: str | None = None
     sounds: list[str] = Field(default_factory=list, max_length=16)
     font: str | None = None
-    duration: FiniteFloat | None = Field(default=None, ge=1, le=180)
+    duration: FiniteFloat | None = Field(default=None, ge=1, le=3600)
     width: int = Field(default=1080, ge=320, le=1920, multiple_of=2)
     height: int = Field(default=1920, ge=320, le=1920, multiple_of=2)
     fps: Literal[24, 25, 30, 60] = 30
@@ -256,11 +256,16 @@ def inspect(
 ) -> Evidence:
     voice = resolve(root, reel.voice)
     duration = length(voice, "audio")
-    if duration > 180 or not 0.5 <= duration / (reel.duration or duration) <= 2:
-        raise ValueError("旁白最长 180 秒，目标时长需在原时长的 0.5 到 2 倍之间。")
+    from videostudio.long_audio import validate_duration
+
+    long_form = validate_duration(reel, duration)
     for models in reel.graphics.values():
         for model in models:
             resolve(root, model)
+    if long_form:
+        from videostudio.long_source import inspect_long
+
+        return inspect_long(reel, root, work, settings, duration, progress)
     if reel.font:
         resolve(root, reel.font)
     sounds = {

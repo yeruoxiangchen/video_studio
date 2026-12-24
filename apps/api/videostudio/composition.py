@@ -106,6 +106,7 @@ class Sound(Span):
 
 
 class Composition(StrictModel):
+    renderer: Literal["remotion", "shots"] = "remotion"
     width: int = Field(ge=16, le=4096, multiple_of=2)
     height: int = Field(ge=16, le=4096, multiple_of=2)
     frames: int = Field(gt=0, le=216000)

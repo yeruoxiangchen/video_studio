@@ -205,3 +205,52 @@ test("blind delivery comparisons reveal changes only after the vote", async ({pa
   const votes = JSON.parse(readFileSync(file, "utf8"));
   for (const row of rows) expect(votes[row.id].ballot_id).toEqual(row.ballot_id);
 });
+
+test("long-form narration survives reload and returns a reviewed cut beyond three minutes", async ({page}, info) => {
+  const long = process.env.VIDEOSTUDIO_LONG_E2E;
+  test.skip(!long, "Supply a 200 second read.wav and a matching source.mp4.");
+  test.setTimeout(1_800_000);
+  await page.goto("/");
+  const open = page.getByRole("button", {name: "旁白成片", exact: true});
+  await open.click();
+  const dialog = page.getByRole("dialog", {name: "旁白成片"});
+  await dialog.locator("textarea").fill("Follow the narration in source order. Use short English headings.");
+  await dialog.locator("[name=voice]").setInputFiles(join(long!, "read.wav"));
+  await dialog.locator("[name=pictures]").setInputFiles(join(long!, "source.mp4"));
+  await dialog.locator("[name=vertical]").selectOption("false");
+  await dialog.locator("[name=duration]").fill("201");
+  await dialog.getByRole("button", {name: "开始编排"}).click();
+  await expect(dialog.getByRole("progressbar")).toBeVisible({timeout: 60_000});
+  await page.reload();
+  await open.click();
+  const failure = dialog.getByRole("alert");
+  await expect(dialog.getByRole("link", {name: "下载工程"}).or(failure)).toBeVisible({timeout: 1_680_000});
+  if (await failure.isVisible()) throw new Error(await failure.innerText());
+  await expect(dialog.getByText(/套分镜.*分段审片.*局部试剪/)).toBeVisible();
+  const video = dialog.locator("video");
+  await video.evaluate(async (v: HTMLVideoElement) => {
+    v.muted = true;
+    v.currentTime = 199;
+    await v.play();
+  });
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(199);
+  for (const [name, file] of [["下载工程", "project.zip"], ["下载成片", "final.mp4"]]) {
+    const download = page.waitForEvent("download");
+    await dialog.getByRole("link", {name}).click();
+    await (await download).saveAs(info.outputPath(file));
+  }
+  const entry = (file: string) => JSON.parse(execFileSync("unzip", [
+    "-p", info.outputPath("project.zip"), "project/" + file + ".json"
+  ], {encoding: "utf8"}));
+  const plan = entry("long-plan"), review = entry("review");
+  expect(entry("timeline").frames).toEqual(201 * 30);
+  expect(entry("critic").duration).toBeCloseTo(201, 1);
+  expect(review.observations).toHaveLength(plan.phrases.length);
+  expect(review.revised).toEqual(review.trials.some((t: {accepted: boolean}) => t.accepted));
+  if (process.env.VIDEOSTUDIO_LONG_EXPECT_SYNC === "1") {
+    expect(review.revised).toBe(true);
+    expect(review.trials.some((t: {kind: string, accepted: boolean}) =>
+      t.kind === "audio_sync" && t.accepted)).toBe(true);
+    expect(entry("critic").stamp).not.toEqual(entry("critic-before").stamp);
+  }
+});

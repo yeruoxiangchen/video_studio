@@ -27,9 +27,21 @@ videostudio narrate --reel reel.json --media-root ./inputs --output-dir ./film
 videostudio compose --timeline ./film/project/timeline.json --media-root ./inputs --output-dir ./recut
 ```
 
-旁白最长 180 秒。`duration` 可指定 1 到 180 秒的目标时长，限录音时长的 0.5 到 2 倍。剪辑时按比例调整旁白速度。短配乐只播到结尾，超长配乐会截断。CLI 可指定 `font` 的相对路径。已有 3D 预渲染画面可在 `pictures` 中提供，另加 `"graphics": {"slide.mp4": ["models/phone.glb"]}` 记录来源。模型文件和预渲染画面都需要放在素材目录中。
+旁白最长 3600 秒。`duration` 可指定 1 到 3600 秒的目标时长，限录音时长的 0.5 到 2 倍。剪辑时按比例调整旁白速度。短配乐只播到结尾，超长配乐会截断。CLI 可指定 `font` 的相对路径。已有 3D 预渲染画面可在 `pictures` 中提供，另加 `"graphics": {"slide.mp4": ["models/phone.glb"]}` 记录来源。模型文件和预渲染画面都需要放在素材目录中。
 
-## 看片和选片
+## 超过 3 分钟的创作
+
+录音或目标时长超过 180 秒时，网页和命令行自动使用长片流程。录音和目标时长上限都是 60 分钟。网页默认一次上传的所有文件合计最多 250 MiB，原素材较大时可用本地命令。网页项目保留 4 小时，处理时间随分辨率、镜头数和模型速度变化。
+
+1. 在停顿附近切分转写用的副本，每次识别最多 95 秒的音频。把词时间映射回原录音，按停顿和句尾切出约 8 秒的镜头。静音过场占用时间，整片使用连续混音。
+2. 按 30 秒窗口扫描视频，按约 10 秒的小段提取画面证据。每轮规划最多 5 段旁白并带上前后文。语义匹配、连贯性、备选角度最多形成三套分镜。按素材匹配、顺序、重复和画质打分，去重后只渲染选中的初剪。选择记录见 `project/long-plan.json`。
+3. 分层审片器检查实际初剪，再逐镜核对画面与台词。切换来源时结合前后旁白核实主角和动作。出现错配就补看未采用的原片片段。首尾还会检查片头、片尾附近的有效画面。对要求顺序播放的单条视频，若旁白与原声连续匹配，则核实六个子段的音频相关性，按检测到的原声起点成组校准入点。
+4. 局部换镜时遮住新增标题，交换新旧画面的位置各看一次。两次都选新版才直接通过。如果一次平票、另一次选新版，只有旧画面被判无关且新版独立复核直接匹配时才接受。标题另按旁白核对。只重渲染受影响镜头，沿用原混音，合成后复看改动并更新整片审片记录。复审新增确认问题或无关画面的有声段数增加时，回退至初剪。
+5. `review.json` 记录初剪和复审的逐镜判断、修改尝试、投票、回退与采纳情况。`changed_shots` 按镜头去重，`unmatched_speech` 列出仍判无关的有声段编号。一个镜头可以同时换画面和改标题。静音段继续检查画面质量和连续性。
+
+长片的 `timeline.json` 标记 `renderer` 为 `shots`。`videostudio compose` 可按原帧率复剪，使用 FFmpeg 渲染全画幅镜头，每镜支持一个从首帧开始的静态标题。工程还包含 `edl.json`、`titles.srt`、`critic-before.json` 和 `critic.json`。多版预览、动画图层和 `comparison.json` 适用于下节的短片流程。
+
+## 3 分钟以内的看片和选片
 
 默认最多剪三版。网页可选方案数量，命令行在 `reel.json` 指定 `versions`。填 1 直接合成并审片，填 2 或 3 时还会渲染不同方案的预览。相同时间线自动去重，素材限制下可能只有一版。
 
@@ -92,9 +104,9 @@ videostudio review-serve --video revision.mp4 --memory "$MEMORY"
 | `get_video_clip` | 传 `center` 和 `seconds`。返回按时间排列的 12 格采样图，最长回看 12 秒。 |
 | `compare_clips` | 传两个中心时刻 `first`、`second` 和 `seconds`。每格上方是第一处，下方是第二处。 |
 
-Code Agent 预览超过 30 秒时使用分层审片，已确认的缺陷会带着时间段进入原有的改稿循环。旁白成片会把全片线索交给逐组审片，再按现有试剪和对照规则决定是否采纳。返修后重新检查入选成片。两条流程在进程内复用同一套回看函数，网页项目的记忆随临时工作目录清理。旁白制作的 180 秒限制保持不变。
+Code Agent 预览超过 30 秒时使用分层审片，已确认的缺陷会带着时间段进入原有的改稿循环。旁白成片会把全片线索交给逐组审片，再按现有试剪和对照规则决定是否采纳。返修后重新检查入选成片。两条流程在进程内复用同一套回看函数，网页项目的记忆随临时工作目录清理。
 
-## 看懂工程
+## 看懂短片工程
 
 - `critic.json` 记录交付版分段审片结果。若实际重新渲染了返修版，`critic-before.json` 保留初版结果。任务响应中的 `review_scenes`、`review_replays` 和 `review_flags` 分别统计分段、回看和仍需处理的线索。
 - `reel.json` 记录要求与输入文件名。网页上传会给文件增加顺序编号。复剪时按此清单准备本机素材。工程 ZIP 不含原素材。
@@ -257,3 +269,36 @@ python scripts/benchmark_reel_votes.py "$PAIRS/results.json" delivery-votes/*.js
 - 时间线有改动的成片进入 `index.html?blind=1`。可用数字键同步切换两条完整导出的视频，投票后再看两个版本的区别。所有时间线都相同时仅生成变更记录。
 - 完整成片投票按两条成片文件绑定，`agreements` 在这里表示偏好复剪版的次数。该投票不用于拟合选版权重。预览候选的投票与本组投票分别存放。
 - 用 `VIDEOSTUDIO_PAIRS_E2E` 指向生成的绝对目录，可以在 `apps/web` 中运行 `npm run e2e -- e2e/narrated.spec.ts -g "blind delivery"` 验证播放、盲选和导出。这些自动化选票只用于检查页面。
+
+## 实测长旁白成片
+
+2026-12-24 在 Linux 上使用本地 Qwen3.5-9B、faster-whisper-large-v3-turbo 和 FFmpeg。素材来自本地测试库。纪录片保留原声，另外两条使用另写的英文解说和 Piper 配音。每个任务最多三套分镜，按实际录音时长输出 960×540、25 fps。调试期间保留真实转写、看图结果和初剪，修改返修策略后从相应步骤重跑。下表统计每组最后一次完整审片结果。
+
+| 内容 | 原视频时长 | 成片时长 | 镜头数 | 模型判为直接匹配的有声段，初剪 → 复审 |
+| --- | ---: | ---: | ---: | ---: |
+| 野牛纪录片 | 6 分 55 秒 | 220.40 秒 | 29 | 16/27 → 22/27 |
+| 手工意面 | 11 分 10 秒 | 199.24 秒 | 26 | 24/26 → 26/26 |
+| 骑行与跳伞 | 4 分 01 秒 + 10 分 08 秒 | 197.32 秒 | 26 | 23/26 → 24/26 |
+
+同一模型自评，排除了两段静音。三个例子都参与过调试，结果反映这几条片子的表现。另用原片时间、成片入点和实际画面核对具体动作。
+
+- [黄石野牛](https://www.nps.gov/media/video/view.htm?id=7F12BC3D-6C5F-4E09-978D-8AFFDE32B382) 的旁白从原片 12.35 秒开始。29 个镜头入点相对原声的中位偏差从 13.21 秒降至 0.03 秒。讲温泉附近觅食时，初剪中的纪念币被换回雪地和野牛。这个例子测量原声同步能力。素材再发布权待核实，仅在本地使用。
+- [手工意面](https://commons.wikimedia.org/wiki/File:Cooking_with_Laura_Homemade_Pasta.webm) 由 Northampton Community Television 制作，按 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) 署名。第 20 镜和第 26 镜改为挤柠檬与试吃。对应镜头与原片 458–468 秒、652–657 秒两个动作区间的重叠分别由 0 增至 6.2 秒、5 秒。
+- [公路骑行](https://www.dvidshub.net/video/593323/b-roll-ironman-703-triathlon) 与 [跳伞](https://www.dvidshub.net/video/940239/golden-knights-b-roll-2024) 分别由 Andre Heath 和 Megan Hackett 提供，本地 DVIDS 素材清单标注为公有领域。首次切入跳伞素材由 75.84 秒调整至旁白转场的 83.84 秒。末镜覆盖了原片 601–605 秒的落地段。
+
+三条成片共 15,424 帧。比较修改前后的编码包，音轨和未改镜头均保持一致。按野牛片的最终时间线再次渲染，解码后 5,510 帧像素全部一致。短句拆分和标题措辞仍需人工检查。60 分钟覆盖了时间规划与帧数边界测试，以上三组未跑满 60 分钟的旁白创作。
+
+另做了两次浏览器全流程验证。先上传无声的压缩画面和独立音轨，再上传保留原声的完整野牛素材。两次都经历提交、刷新页面、播放到片尾、下载工程和成片。第二次将 220.4 秒原声压到 201 秒，交付 1920×1080、30 fps、6030 帧的成片。工程记录了原声校准，26 个入点相对变速后的原声位置最大偏差为 32.02 毫秒，小于一帧。
+
+从项目根目录检查真实交付包，设置 `VIDEOSTUDIO_LONG_DELIVERY` 指向包含 `final.mp4` 和 `project/` 的目录。若保留了初剪，可把 `initial.mp4` 放在该目录的上级。测试会比较音轨、未改画面和审片缓存对应的区间。
+
+```bash
+VIDEOSTUDIO_LONG_DELIVERY=/path/to/delivery pytest -q tests/integration/test_long_reel.py
+```
+
+网页复现时，`VIDEOSTUDIO_LONG_E2E` 指向含 `read.wav` 和 `source.mp4` 的素材目录，示例请求目标时长 201 秒。对原声摘录另设 `VIDEOSTUDIO_LONG_EXPECT_SYNC=1`，要求工程里的试剪记录含已采纳的原声校准。
+
+```bash
+cd apps/web
+VIDEOSTUDIO_LONG_E2E=/path/to/inputs npx playwright test e2e/narrated.spec.ts -g 'long-form narration'
+```

@@ -34,6 +34,12 @@ export function decisionText(output: Record<string, unknown>): string {
   const scenes = Number(output.review_scenes), flags = Number(output.review_flags);
   const review = scenes > 0 ? `分段审片覆盖 ${scenes} 段，回看 ${Number(output.review_replays)} 处` +
     (flags > 0 ? `，${flags} 处待确认。详见工程包内的 critic.json。` : "。") : "";
+  if (output.long_form) {
+    const titles: Record<string, string> = {meaning: "语义匹配", continuity: "连贯剪辑", contrast: "备选视角"};
+    const chosen = titles[String(output.selected_edit)] || "当前版本";
+    return `评估了 ${count} 套分镜，选用「${chosen}」。${review}` +
+      `局部试剪 ${Number(output.revision_attempts)} 处，复审后采纳 ${Number(output.revision_accepted)} 处。`;
+  }
   const checks = review + (cuts > 0 ? `交换位置复看了 ${cuts} 处切点。` : "") +
     (searches > 0 ? `原片补搜 ${searches} 轮，核实 ${Number(output.confirmed_clips)} 段。` : "") +
     (groups > 0 ? `连续返修 ${groups} 组，采纳 ${Number(output.passage_repairs)} 组。` : "");

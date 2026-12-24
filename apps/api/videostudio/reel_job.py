@@ -88,7 +88,12 @@ def run_job(
     story_anchors = rewatched_pairs = cut_checks = 0
     searches = review.get("recovery", {}).get("searches", [])
     passages = review.get("passages", [])
-    if comparison.exists():
+    plan_path = cut.project / "long-plan.json"
+    if plan_path.is_file():
+        plan = json.loads(plan_path.read_text())
+        selected = plan["selected"]
+        count = len(plan["versions"])
+    elif comparison.exists():
         result = Comparison.model_validate_json(comparison.read_bytes())
         selected = result.selection.selected
         count = len(result.metrics)
@@ -116,6 +121,11 @@ def run_job(
         frames=cut.frames,
         shot_count=review["shot_count"],
         selected_edit=selected,
+        long_form=plan_path.is_file(),
+        revision_attempts=len(review.get("trials", [])),
+        revision_accepted=sum(t["accepted"] for t in review.get("trials", []))
+        if plan_path.is_file()
+        else 0,
         edit_count=count,
         requested_versions=reel.versions,
         story_anchors=story_anchors,

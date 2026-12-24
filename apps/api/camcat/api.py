@@ -440,7 +440,7 @@ def create_narrated_reel(
     pictures: list[UploadFile] = File(...),
     music: UploadFile | None = File(None),
     sounds: list[UploadFile] | None = File(None),
-    duration: float | None = Form(None, ge=1, le=180),
+    duration: float | None = Form(None, ge=1, le=3600),
     vertical: bool = Form(True),
     fps: int = Form(30),
     versions: int = Form(3, ge=1, le=3),

@@ -515,18 +515,23 @@ def narrate(
     with TemporaryDirectory(dir=out.parent, prefix=".narrate-") as folder:
         work = Path(folder)
         d = inspect(r, root, work, settings, progress)
-        writer = QwenChatClient(settings)
-        initial = plan(r, d, writer, lambda v: progress(0.38 + (v - 0.38) * 0.6))
-        progress(0.48)
-        timed = reading_time(r, d, conform(r, d, initial, writer))
-        base = source_windows(r, d, repace(r, d, timed, writer, progress))
-        story = audition(r, root, work, settings, d, base, writer, progress)
-        score = compile_story(r, d, story)
-        progress(0.66)
-        first = render(work, root, "first", score, progress, 0.66)
-        winner = finish(r, root, work, settings, d, story, first, progress)
-        (winner.project / "draft.json").write_text(initial.model_dump_json(indent=2))
+        if max(d.duration, r.duration or 0) > 180:
+            from videostudio.long_reel import produce
+
+            winner = produce(r, root, work, settings, d, progress)
+        else:
+            writer = QwenChatClient(settings)
+            initial = plan(r, d, writer, lambda v: progress(0.38 + (v - 0.38) * 0.6))
+            progress(0.48)
+            timed = reading_time(r, d, conform(r, d, initial, writer))
+            base = source_windows(r, d, repace(r, d, timed, writer, progress))
+            story = audition(r, root, work, settings, d, base, writer, progress)
+            score = compile_story(r, d, story)
+            progress(0.66)
+            first = render(work, root, "first", score, progress, 0.66)
+            winner = finish(r, root, work, settings, d, story, first, progress)
+            (winner.project / "draft.json").write_text(initial.model_dump_json(indent=2))
         winner.movie.parent.rename(out)
     return Delivery(
-        movie=out / "final.mp4", project=out / "project", edl=out / "edl.json", frames=score.frames
+        movie=out / "final.mp4", project=out / "project", edl=out / "edl.json", frames=winner.frames
     )

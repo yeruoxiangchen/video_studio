@@ -223,15 +223,21 @@ def compose(
         project = package / "project"
         project.mkdir(parents=True)
         master = package / "final.mp4"
-        _render(
-            work,
-            assets,
-            score.model_dump_json(indent=2),
-            master,
-            heartbeat,
-            score=score,
-            project=project,
-        )
+        if score.renderer == "shots":
+            from videostudio.long_render import render
+
+            render(score, assets, work, master, heartbeat)
+            (project / "timeline.json").write_text(score.model_dump_json(indent=2))
+        else:
+            _render(
+                work,
+                assets,
+                score.model_dump_json(indent=2),
+                master,
+                heartbeat,
+                score=score,
+                project=project,
+            )
         _validate(master, score.frames, score.width, score.height, score.frames / score.fps)
         edl = score.edl()
         (package / "edl.json").write_text(
