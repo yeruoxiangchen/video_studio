@@ -26,6 +26,16 @@ def _parser() -> argparse.ArgumentParser:
         prog="videostudio", description="videostudio 本地剪辑、MCP 服务和可选的达芬奇联动"
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    for name, description in (
+        ("review", "分层审片并更新本地记忆"),
+        ("review-serve", "只读审片 MCP 服务"),
+    ):
+        film = commands.add_parser(name, help=description)
+        film.add_argument("--video", required=True, type=Path)
+        film.add_argument("--memory", required=True, type=Path)
+        if name == "review":
+            film.add_argument("--brief", required=True)
+            film.add_argument("--srt", type=Path)
     init = commands.add_parser("init", help="按输入顺序从本地视频建立草稿")
     init.add_argument("--session", required=True, type=Path, help="新建的草稿 JSON 路径")
     init.add_argument("--media-root", required=True, type=Path, help="素材根目录")
@@ -120,6 +130,40 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _run(args: argparse.Namespace) -> BaseModel | None:
+    if args.command in {"review", "review-serve"}:
+        from camcat.config import get_settings
+        from camcat.services.providers import ProviderError, QwenVisualAnalysisClient
+
+        from videostudio.critic import review
+        from videostudio.critic_scan import parse_srt
+        from videostudio.critic_tools import Receipt
+        from videostudio.critic_tools import server as review_server
+
+        try:
+            if args.command == "review-serve":
+                review_server(args.video, args.memory).run(transport="stdio")
+                return None
+            captions = parse_srt(args.srt.read_text(encoding="utf-8-sig")) if args.srt else None
+            result = review(
+                QwenVisualAnalysisClient(get_settings()),
+                args.video,
+                args.memory,
+                args.brief,
+                captions,
+            )
+            return Receipt(
+                memory=args.memory / "memory.json",
+                duration=result.duration,
+                overview=result.overview,
+                scenes=len(result.scenes),
+                replays=len(result.findings),
+                pending=len(result.flags) + len(result.pending),
+                stats=result.stats,
+            )
+        except ProviderError as exc:
+            raise ResolveError("review_provider", "请检查视觉模型服务。") from exc
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise ResolveError("review_failed", "请检查审片视频、字幕和记忆目录。") from exc
     if args.command == "narrate":
         from camcat.config import get_settings
         from camcat.services.providers import ProviderError

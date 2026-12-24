@@ -15,6 +15,7 @@ from camcat.services.providers import QwenChatClient, QwenVisualAnalysisClient
 from pydantic import Field
 
 from videostudio.composition import Layer
+from videostudio.critic import Film
 from videostudio.narrated import Evidence, Progress, Reel, Visual, read_video
 from videostudio.reel_motion import motion, show
 from videostudio.reel_options import Coverage
@@ -252,6 +253,7 @@ def screen(
     video: Path,
     work: Path,
     progress: Progress,
+    film: Film,
 ) -> list[Advice]:
     times = boundaries(r, d, s)
     findings = []
@@ -278,6 +280,12 @@ def screen(
         evidence = json.dumps(
             dict(
                 goal=r.brief[:1500],
+                overview=film.overview,
+                review_leads=[
+                    dict(time=f.target, status=f.verdict.status, observation=f.explanation())
+                    for f in film.flags
+                    if f.target[0] < right / r.fps and f.target[1] > left / r.fps
+                ],
                 shots=shots,
                 assets=catalog(d),
                 preceding=lines[max(0, start - 1) : start],
@@ -293,6 +301,7 @@ def screen(
             "Watch this continuous passage in chronological order. Long passages are sped "
             "up uniformly. Follow the subject across cuts and check the whole action against "
             "the adjacent lines and narration. Report the most serious VISIBLE defect. "
+            "Overview and review leads are hints only. Verify the fault in the actual frames. "
             "A cropped subject or text banner covering the subject in full, cinema or upper "
             "can be reframed. Select mismatch only for an obviously wrong picture, with "
             "replacement set to a "

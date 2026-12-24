@@ -162,6 +162,8 @@ def _render(
             str(picture),
             f"--browser-executable={browser}",
             "--concurrency=4",
+            # Cold browser startup can exceed 30 s on a busy worker. The job deadline still applies.
+            "--timeout=90000",
             "--codec=h264",
             "--crf=16" if mix is None else "--crf=20",
             "--muted",

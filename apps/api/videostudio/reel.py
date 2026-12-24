@@ -14,6 +14,7 @@ from camcat.services.providers import QwenChatClient, QwenVisualAnalysisClient
 
 from videostudio.compose import Delivery, compose, mix_command, render_proxy
 from videostudio.composition import Composition
+from videostudio.critic import Film, review
 from videostudio.narrated import Evidence, Progress, Reel, inspect, ordered_steps
 from videostudio.reel_alignment import rater, relevance, supports_passage, without_titles
 from videostudio.reel_arc import plan_arc
@@ -175,7 +176,18 @@ def finish(
     progress: Progress,
 ) -> Delivery:
     client = QwenVisualAnalysisClient(settings)
-    observations = screen(client, r, d, story, master.movie, work, progress)
+
+    def assess(take: Story, movie: Path, stage: float) -> Film:
+        ticks = boundaries(r, d, take)
+        lines = speech_lines(take, d.words)
+        script = [
+            (ticks[i] / r.fps, ticks[i + 1] / r.fps, f"#{i + 1} {beat.title} {lines[i]}")
+            for i, beat in enumerate(take.beats)
+        ]
+        return review(client, movie, work / "critic", r.brief, script, partial(progress, stage))
+
+    first = assess(story, master.movie, 0.67)
+    observations = screen(client, r, d, story, master.movie, work, progress, first)
     found = Recovery()
     if (work / "variants").is_dir():
         progress(0.77)
@@ -189,7 +201,16 @@ def finish(
         d, found = recover(
             writer, client, r, d, story, observations, root, work, progress, rater(settings)
         )
-    return revise(r, root, work, client, d, story, master, progress, observations, found, settings)
+    chosen = revise(
+        r, root, work, client, d, story, master, progress, observations, found, settings
+    )
+    result = first
+    if chosen.movie != master.movie:
+        (chosen.project / "critic-before.json").write_text(first.model_dump_json(indent=2))
+        selected = Story.model_validate_json((chosen.project / "story.json").read_bytes())
+        result = assess(selected, chosen.movie, 0.96)
+    (chosen.project / "critic.json").write_text(result.model_dump_json(indent=2))
+    return chosen
 
 
 def continue_replacement(r: Reel, d: Evidence, story: Story, index: int) -> Story | None:

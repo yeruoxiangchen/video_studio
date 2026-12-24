@@ -31,13 +31,16 @@ export function decisionText(output: Record<string, unknown>): string {
   const arc = cues > 0 ? `标出 ${cues} 个叙事节点${pairs > 0 ? `，针对叙事分歧复看了 ${pairs} 组画面` : ""}。` : "";
   const cuts = Number(output.cut_checks), searches = Number(output.source_searches);
   const groups = Number(output.passage_attempts);
-  const checks = (cuts > 0 ? `交换位置复看了 ${cuts} 处切点。` : "") +
+  const scenes = Number(output.review_scenes), flags = Number(output.review_flags);
+  const review = scenes > 0 ? `分段审片覆盖 ${scenes} 段，回看 ${Number(output.review_replays)} 处` +
+    (flags > 0 ? `，${flags} 处待确认。详见工程包内的 critic.json。` : "。") : "";
+  const checks = review + (cuts > 0 ? `交换位置复看了 ${cuts} 处切点。` : "") +
     (searches > 0 ? `原片补搜 ${searches} 轮，核实 ${Number(output.confirmed_clips)} 段。` : "") +
     (groups > 0 ? `连续返修 ${groups} 组，采纳 ${Number(output.passage_repairs)} 组。` : "");
   if (count === 1 && Number(output.requested_versions) > 1) {
     return `方案去重后保留 1 版。${arc}${checks}工程包内含预览和时间线。`;
   }
-  if (!(count > 1)) return "";
+  if (!(count > 1)) return review;
   const wins = Array.isArray(output.preferred_in)
     ? output.preferred_in.map(k => aspects[String(k)]).filter(Boolean).join("、") : "";
   const edit = editNames[String(output.selected_edit)] || "当前版本";

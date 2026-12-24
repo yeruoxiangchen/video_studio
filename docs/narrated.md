@@ -57,8 +57,46 @@ videostudio compose --timeline ./film/project/timeline.json --media-root ./input
 
 如果视频识别出了文字，系统还会检查连续采样帧里稳定出现的亮色笔画。原片下方有字时，普通下标题会移到上方，反之亦然。主画面和插镜共用一个标题位置。上下都有字或检测不清时保留原布局，深色字幕和短暂闪过的字仍可能被遮挡。最终位置见 `timeline.json`。
 
+## 长片分层审片
+
+对已剪好的本地视频，运行 `review`。沿用旁白成片的视觉模型配置，依赖 FFmpeg 和可访问的 `/v1/analyze`。SRT 可省略。先将 `WORK` 指向本地工作目录。每个项目使用独立的记忆目录，返修时沿用同一目录和创作要求。
+
+```bash
+MEMORY="$WORK/review-demo"
+GOAL='按时间顺序展示制作过程，避免重复使用同一段画面'
+videostudio review --video cut.mp4 --memory "$MEMORY" --brief "$GOAL" --srt cut.srt
+videostudio review --video revision.mp4 --memory "$MEMORY" --brief "$GOAL" --srt cut.srt
+videostudio review-serve --video revision.mp4 --memory "$MEMORY"
+```
+
+| 层级 | 每次送给视觉模型的内容 |
+| --- | --- |
+| 镜头与片段 | 每 30 秒一段。按每秒 2 帧分析切点和运动，优先保留首尾、明显切点和采样空白较大的位置。最多取 12 帧，带上本段字幕、切点和音量统计。 |
+| 章节 | 每 10 段合为约 5 分钟。每段带一张代表帧和简短记录。 |
+| 全片 | 继续每 10 个子节点合成一次，直到只剩一个总结。 |
+| 定点回看 | 比较跨段的重复动作，检查片中黑屏，或按模型提出的时间和关键词找回原画面。每轮最多 4 处，额外线索保留在 `pending`。 |
+
+分层审片对每次请求限制为 12 张画面和 6,000 个提示词字符。两段对照时每张画面上下排列。字符数不含模型模板和 JSON Schema。目标文本只取前 1,100 个字符，单段字幕最多取 900 个字符。总调用次数仍随片长增长。片中人物说了什么依赖输入字幕或旁白转录。采样可能遗漏很短的错误。黑屏和重复区间按半秒网格估计，正式改剪前可回到原片核对。
+
+命令行输出概要和统计。`memory.json` 保存当前时间轴，`nodes/` 按内容保存已完成的模型结果。替换文件后重新扫描媒体包、抽样画面和声音，结合本段字幕、创作目标和模型标识复用节点。局部改动通常只重看本段、受影响的上层总结和相关回看。全片重新编码或插入一段导致后续时间移动，可能触发更多重算。原文件、要求和字幕都没变时可直接读取上次记录。目录包含字幕和审片文字，按项目管理或删除。
+
+- `scenes` 和 `parents` 是初看记录，保留各级可能需要核对的疑点。
+- `findings` 保存原画面复核结果。`windows` 是回看范围，`observed` 是检测到的原片区间，均为全片绝对秒数。以复核结果为准。模型给出确认、刻意安排、待确认或排除四种判断。
+- `stats` 记录本次模型调用、复用节点数、单次画面和提示字符峰值。缓存复用的节点不计入新请求。
+- `review-serve` 通过 stdio 提供只读 MCP，绑定指定视频。文件改变后需要更新记忆并重启服务。工具参数只接受查询词、时间和分页信息。
+
+| MCP 工具 | 用法 |
+| --- | --- |
+| `get_review_timeline` | `level=0` 看分段，`level=1` 看章节。使用 `offset` 翻页，单页最多 8 条。 |
+| `search_memory` | 在片段摘要和字幕中按关键词查找，最多 5 个结果。 |
+| `get_video_clip` | 传 `center` 和 `seconds`。返回按时间排列的 12 格采样图，最长回看 12 秒。 |
+| `compare_clips` | 传两个中心时刻 `first`、`second` 和 `seconds`。每格上方是第一处，下方是第二处。 |
+
+Code Agent 预览超过 30 秒时使用分层审片，已确认的缺陷会带着时间段进入原有的改稿循环。旁白成片会把全片线索交给逐组审片，再按现有试剪和对照规则决定是否采纳。返修后重新检查入选成片。两条流程在进程内复用同一套回看函数，网页项目的记忆随临时工作目录清理。旁白制作的 180 秒限制保持不变。
+
 ## 看懂工程
 
+- `critic.json` 记录交付版分段审片结果。若实际重新渲染了返修版，`critic-before.json` 保留初版结果。任务响应中的 `review_scenes`、`review_replays` 和 `review_flags` 分别统计分段、回看和仍需处理的线索。
 - `reel.json` 记录要求与输入文件名。网页上传会给文件增加顺序编号。复剪时按此清单准备本机素材。工程 ZIP 不含原素材。
 - `evidence.json` 记录词时间、画面描述、运动和焦点估计。对 12 秒及以上的普通视频做低分辨率全片切分。使用 FFmpeg 场景变化分数和 OpenCV 颜色直方图复核低对比度切点，候选跨镜头时取最长连续段。按时间段、清晰度和可用时长筛选。重复机位占初选结果四分之一以上时，比较各段多帧缩略图，把部分重复机位换成差异较大的镜头。每个项目最多保留 40 个候选，多版任务的首轮最多用 36 个，其余位置留给补搜。短视频主要观察开头 5 秒。素材编号对应候选，多个编号可以指向同一路径的不同入点。
 - `draft.json` 是首次规划结果。遇到连续碎切或长段无旁白时会按完整语义和停顿重新分段。`bridges` 标记无旁白过场的帧位置，期间不显示上一句标题。若过场反复使用有旁白的镜头，系统会结合前后台词从同一原片另选没用过的相关画面。`inserts` 记录段内插镜。`source_frames` 记录相对候选入点的偏移。
@@ -75,6 +113,37 @@ videostudio compose --timeline ./film/project/timeline.json --media-root ./input
 `POST /api/v1/narrated-reels` 接收 multipart 表单。必填项为 `brief`、`voice` 和可重复的 `pictures`，选填项为 `music`、可重复的 `sounds`、`duration`、`vertical`、`fps` 和 `versions`。返回 HTTP 202 和任务 ID。通过 `GET /api/v1/jobs/{id}` 读取进度。完成后，`result` 提供 `output_url`、`download_url` 和 `project_url`。`requested_versions` 表示请求的方案数，`edit_count` 表示实际方案数，`selected_edit` 表示选中的剪法。签名链接最长一小时，任务四小时内可刷新链接。输入和成片使用临时存储，沿用渲染队列和现有清理流程。
 
 外部集成测试通过 `VIDEOSTUDIO_REEL_TEST_MEDIA` 指向含 `voice.wav` 和 `product.jpg` 的目录。浏览器测试 `e2e/narrated.spec.ts` 从 `VIDEOSTUDIO_REEL_E2E` 读取旁白、音乐、音效和四份画面。使用一段 8.6 秒的英语旁白及 `voice.wav`、`music.wav`、`click.wav`、`phone_slide.mp4`、`bills.png`、`calendar_2026.jpg`、`photo_wall_scroll.jpg` 这七个文件名。测试环境的对象存储地址需要符合网页的媒体加载策略。
+
+### 复现跨段复用测试
+
+`tests/integration/test_film_review.py` 使用真实视觉服务和 FFmpeg，并通过 stdio 调用四个审片工具。`VIDEOSTUDIO_REVIEW_PAIR` 指向内含 `mixed.mp4` 和 `fixed.mp4` 的文件夹。前者在后一个 30 秒窗口内插入一段来自前面的重复画面，后者恢复原片。测试还会改成要求有意重播的创作目标，检查编辑意图是否改变判断。
+
+可以用 `scripts/revoiced_reels.json` 中的 `pasta` 原片复现。将 `PASTA` 指向该原片，`WORK` 指向新的测试目录。
+
+```bash
+mkdir -p "$WORK"
+ffmpeg -v error -ss 168 -i "$PASTA" -t 90 -vf 'fps=12,scale=480:270' \
+  -c:v libx264 -preset veryfast -g 12 -bf 0 -sc_threshold 0 -an "$WORK/video.mp4"
+ffmpeg -v error -ss 168 -i "$PASTA" -t 90 -ac 1 -ar 16000 -c:a aac -vn "$WORK/audio.m4a"
+printf 'file video.mp4\noutpoint 63\nfile video.mp4\ninpoint 14\noutpoint 26\nfile video.mp4\ninpoint 75\n' > "$WORK/cuts.txt"
+ffmpeg -v error -f concat -auto_convert 0 -i "$WORK/cuts.txt" -i "$WORK/audio.m4a" -c copy "$WORK/mixed.mp4"
+ffmpeg -v error -i "$WORK/video.mp4" -i "$WORK/audio.m4a" -c copy "$WORK/fixed.mp4"
+VIDEOSTUDIO_REVIEW_PAIR="$WORK" python -m pytest -q tests/integration/test_film_review.py
+```
+
+### 一小时压力测试
+
+2026-12-24 使用本地 Qwen3.5-9B 和单张 RTX 3090 审片。把已有测试集中的 10 段实拍素材拼成 60 分钟视频，统一为 480×270、12 fps。将 03:02–03:14 的画面复制到 45:02–45:14，两版音轨保持一致。修复版只还原这一处，保留其他位置的编码数据。这个对照测量已知重复的定位、请求规模和缓存失效范围。
+
+| 版本 | 片段调用 | 上层调用 | 回看调用 | 复用节点 | 审片耗时 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 首次 | 120 | 15 | 4 | 0 | 478.28 秒 |
+| 还原 12 秒画面 | 1 | 3 | 0 | 134 | 42.59 秒 |
+| 原样再次提交 | 0 | 0 | 0 | 138 | 小于 0.01 秒 |
+
+首次定位到两段完整的 12 秒画面，修复后该组命中消失。两版间仅第 91 段的内容指纹变化。上层依次有 12、2、1 个节点，返修后每层更新 1 个。服务端记录的 143 次模型调用中，单次输入峰值为 2,368 个 token，单次最多 12 张画面。测试耗时包含本地扫描，不含模型启动、素材准备和剪辑渲染时间。
+
+另用 90 秒食谱片和 103 秒跨段黑屏样片切换创作目标。重复片段在明确禁止重复时判为问题，在要求回顾时保留。28.5 秒开始的黑场在要求连续教学时判为问题，在要求黑场转场时保留。样本数量有限，尚未测量跨片种的误报率和整体审美偏好。
 
 ## 比较画面编排
 

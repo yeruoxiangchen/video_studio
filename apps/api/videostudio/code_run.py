@@ -40,6 +40,7 @@ from camcat.services.providers import QwenChatClient
 from camcat.services.visual_edit_review import VisualEditReviewer, tracking_fault
 from pydantic import Field, ValidationError, WithJsonSchema
 
+from videostudio import critic
 from videostudio.code_edit import Candidate, apply_program, previous, remember
 from videostudio.code_sequence import (
     compare_slots,
@@ -47,6 +48,7 @@ from videostudio.code_sequence import (
     original_story,
     reconstruct_story,
 )
+from videostudio.critic_scan import WINDOW
 from videostudio.delivery import authorized
 from videostudio.direct import execute_direct
 from videostudio.frame_intent import (
@@ -885,6 +887,15 @@ def screen_storyboard(
     return Critique(observation=" ".join(reports)[:360], correction="")
 
 
+def film_correction(findings: list[critic.Finding]) -> str:
+    for finding in findings:
+        verdict = finding.verdict
+        if verdict.status == "confirmed":
+            left, right = finding.target
+            return f"{left:.1f}-{right:.1f} 秒 {finding.explanation(repair=True)}"[:300]
+    return ""
+
+
 def screen(
     snapshot: EditingSessionResponse,
     cut: Candidate,
@@ -1055,6 +1066,7 @@ def screen(
         windows = shot_motion_windows(video)
         motion_issue = tracking_fault(windows, slide)
         prompt += "\n" + describe_motion(windows, slide)
+    long_cut = timeline.frame_count > WINDOW * fps
     if slots:
         ranges = [
             (
@@ -1069,10 +1081,31 @@ def screen(
             else []
         )
         review = screen_storyboard(video, reviewer, slots, ranges, motion)
-    else:
+    elif not long_cut:
         review = Critique.model_validate(
             reviewer.inspect_cut(video, prompt, Critique.model_json_schema())
         )
+    if long_cut:
+        captions = [
+            (s.start_frame / fps, (s.start_frame + s.duration_frames) / fps, s.text)
+            for track in timeline.text_tracks
+            for s in track.segments
+        ]
+        film = critic.review(
+            reviewer.client,
+            video,
+            previews.work / "critic",
+            visual_goal(brief)[:700] + " " + prompt[-400:],
+            captions,
+        )
+        repair = film_correction(film.findings)
+        if slots:
+            review = Critique(
+                observation=(review.observation[:180] + " " + film.overview)[:360],
+                correction=review.correction or repair,
+            )
+        else:
+            review = Critique(observation=film.overview[:360], correction=repair)
     if curve:
         review = review.model_copy(
             update=dict(

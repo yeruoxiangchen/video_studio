@@ -14,6 +14,7 @@ from camcat.repositories import JobRepository
 from camcat.services.object_store import ObjectStore
 from PIL import Image
 
+from videostudio.critic import Film
 from videostudio.narrated import AUDIO, IMAGE, VIDEO, Reel, length
 from videostudio.reel import narrate
 from videostudio.reel_judge import Comparison
@@ -79,6 +80,7 @@ def run_job(
                 z.write(file, file.relative_to(cut.movie.parent))
     progress(0.98)
     review = json.loads((cut.project / "review.json").read_text())
+    film = Film.model_validate_json((cut.project / "critic.json").read_bytes())
     comparison = cut.project / "comparison.json"
     selected = "original"
     count = 1
@@ -124,6 +126,9 @@ def run_job(
         passage_attempts=len(passages),
         passage_repairs=sum(bool(p["accepted"]) for p in passages),
         preferred_in=sorted(strengths),
+        review_scenes=len(film.scenes),
+        review_replays=len(film.findings),
+        review_flags=len(film.flags) + len(film.pending),
         reviewed=len(review["observations"]),
         revised=review["revised"],
         files=[{"storage_key": out + s} for s in ("final.mp4", "project.zip")],

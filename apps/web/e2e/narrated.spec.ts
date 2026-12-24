@@ -107,6 +107,10 @@ test("a long read keeps its story checks in the chosen project", async ({page}, 
   const entry = (name: string) => JSON.parse(execFileSync("unzip", ["-p", file, "project/" + name + ".json"], {encoding: "utf8"}));
   const {arc, metrics, matches, selection, prior_selection} = entry("comparison");
   const {recovery, passages} = entry("review");
+  const critic = entry("critic");
+  expect(critic.stats.peak_frames).toBeLessThanOrEqual(12);
+  expect(critic.scenes.at(-1).end).toBeCloseTo(critic.duration, 2);
+  await expect(dialog.getByText(new RegExp("分段审片覆盖 " + critic.scenes.length + " 段"))).toBeVisible();
   expect(Array.isArray(passages)).toBe(true);
   if (passages.length) {
     await expect(dialog.getByText(new RegExp("连续返修 " + passages.length + " 组"))).toBeVisible();

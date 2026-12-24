@@ -21,6 +21,7 @@ test("voice-led edits send media in reference order without an empty music file"
   assert.equal(req.has("duration"), false);
   assert.equal(req.get("versions"), "2");
   assert.equal(decisionText({edit_count: 1}), "");
+  assert.match(decisionText({edit_count: 1, review_scenes: 3, review_replays: 2, review_flags: 1}), /分段审片覆盖 3 段.*回看 2 处.*1 处待确认/);
   const single = decisionText({requested_versions: 3, edit_count: 1, story_anchors: 5});
   assert.match(single, /去重后.*1 版.*5 个叙事节点/);
   assert.doesNotMatch(single, /比较|平票/);
